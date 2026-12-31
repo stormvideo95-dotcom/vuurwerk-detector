@@ -17,17 +17,18 @@
   .edge.on { border-color:#ff7a45; }
   .roi { position:absolute; left:0; right:0; top:0; height:50%; border:2px dashed #ff7a45; pointer-events:none; display:none; }
   .roi.show { display:block; }
-  .flash { position:absolute; inset:0; background:rgba(255,170,60,.35); opacity:0; pointer-events:none; }
-  .hud { position:absolute; top:10px; left:12px; right:12px; display:flex; justify-content:space-between; font-size:15px; text-shadow:0 1px 2px #000; }
+  .flash { position:absolute; inset:0; background:rgba(255,170,60,.35); opacity:0; pointer-events:none; transition:opacity .08s; }
+  .hud { position:absolute; top:10px; left:12px; right:12px; display:flex; justify-content:space-between; font-size:14px; text-shadow:0 1px 2px #000; }
   .count { font-size:22px; font-weight:700; }
+  .hint { position:absolute; left:0; right:0; bottom:12px; text-align:center; color:#ffd9c4; font-size:14px; text-shadow:0 1px 3px #000; }
   .controls { margin-top:14px; display:flex; flex-direction:column; gap:12px; }
   .row { display:flex; gap:10px; align-items:center; flex-wrap:wrap; }
-  button, select { font:inherit; }
-  select { background:#121a2b; color:#e9eefb; border:1px solid #22304a; border-radius:10px; padding:10px 12px; flex:1; min-width:180px; }
-  .btn { background:#1a2536; color:#cdd8e8; border:none; border-radius:12px; padding:12px 16px; cursor:pointer; }
+  select { background:#121a2b; color:#e9eefb; border:1px solid #22304a; border-radius:10px; padding:10px 12px; flex:1; min-width:180px; font:inherit; }
+  .btn { background:#1a2536; color:#cdd8e8; border:none; border-radius:12px; padding:12px 16px; cursor:pointer; font:inherit; }
   .btn.on { background:#2a3a28; border:1px solid #5dca75; }
   .big { font-size:18px; font-weight:700; padding:14px 22px; border-radius:14px; }
   .start { background:#ff7a45; color:#1a0d06; } .stop { background:#e24b4a; color:#1a0d06; }
+  .cap { background:#2d4b6e; color:#dcecff; }
   label.s { color:#9fb0c8; font-size:13px; }
   input[type=range] { flex:1; accent-color:#ff7a45; }
   .pill { background:#121a2b; border:1px solid #22304a; border-radius:12px; padding:10px 12px; font-size:14px; }
@@ -36,14 +37,15 @@
 <body>
 <div class="wrap">
   <h1>🎆 Vuurwerk Detector — PC</h1>
-  <p class="sub">Kies een camera, richt op de lucht, en de PC piept als er vuurwerk is.</p>
+  <p class="sub">Richt op de lucht, druk <b>📸 Achtergrond</b>, en de PC piept als er iets nieuws oplicht.</p>
 
   <div class="stage">
     <video id="vid" autoplay muted playsinline></video>
     <div class="roi" id="roi"></div>
     <div class="edge" id="edge"></div>
     <div class="flash" id="flash"></div>
-    <div class="hud"><span class="count" id="count">0 🎆</span><span id="bright">licht: –</span></div>
+    <div class="hud"><span class="count" id="count">0 🎆</span><span id="dbg">–</span></div>
+    <div class="hint" id="hint"></div>
   </div>
 
   <div class="controls">
@@ -53,13 +55,14 @@
     </div>
     <div class="row">
       <button class="big start" id="toggle">START</button>
+      <button class="btn cap" id="capbtn">📸 Achtergrond</button>
       <button class="btn" id="roibtn">Alleen bovenste helft</button>
-      <button class="btn" id="btbtn">🔵 Verbind zoemer (optioneel)</button>
+      <button class="btn" id="btbtn">🔵 Zoemer</button>
     </div>
     <div class="row">
       <label class="s">gevoeligheid</label>
       <input type="range" id="sens" min="0" max="1" step="0.01" value="0.5" />
-      <span class="pill" id="btstatus">zoemer: niet verbonden</span>
+      <span class="pill" id="btstatus">zoemer: uit</span>
     </div>
   </div>
 </div>
@@ -68,12 +71,14 @@
 const vid = document.getElementById('vid');
 const cams = document.getElementById('cams');
 const countEl = document.getElementById('count');
-const brightEl = document.getElementById('bright');
+const dbgEl = document.getElementById('dbg');
+const hintEl = document.getElementById('hint');
 const edge = document.getElementById('edge');
 const roi = document.getElementById('roi');
 const flash = document.getElementById('flash');
 const sens = document.getElementById('sens');
 const toggle = document.getElementById('toggle');
+const capbtn = document.getElementById('capbtn');
 const roibtn = document.getElementById('roibtn');
 const btbtn = document.getElementById('btbtn');
 const btstatus = document.getElementById('btstatus');
@@ -81,23 +86,23 @@ const btstatus = document.getElementById('btstatus');
 const SERVICE_UUID = '0000fff0-0000-1000-8000-00805f9b34fb';
 const CHAR_UUID = '0000fff1-0000-1000-8000-00805f9b34fb';
 
-let running = false, topHalf = false, count = 0;
-let baseline = null, baselineBright = null, lastFire = 0, raf = 0, stream = null;
-let btChar = null;
-
-const cv = document.createElement('canvas'); cv.width = 96; cv.height = 54;
+const W = 96, H = 54;
+const cv = document.createElement('canvas'); cv.width = W; cv.height = H;
 const ctx = cv.getContext('2d', { willReadFrequently: true });
+
+let running = false, topHalf = false, count = 0;
+let ref = null, wantCapture = false, prevChanged = 0, lastFire = 0, raf = 0, stream = null;
+let btChar = null;
+const cur = new Float32Array(W * H);
 
 let audioCtx = null;
 function beep() {
   try {
     if (!audioCtx) audioCtx = new (window.AudioContext || window.webkitAudioContext)();
     const now = audioCtx.currentTime;
-    const seq = [[0, 0.33], [0.42, 0.15]];
-    for (const [t, d] of seq) {
+    for (const [t, d] of [[0, 0.33], [0.42, 0.15]]) {
       const o = audioCtx.createOscillator(), g = audioCtx.createGain();
-      o.type = 'square'; o.frequency.value = 880;
-      o.connect(g); g.connect(audioCtx.destination);
+      o.type = 'square'; o.frequency.value = 880; o.connect(g); g.connect(audioCtx.destination);
       g.gain.setValueAtTime(0.0001, now + t);
       g.gain.exponentialRampToValueAtTime(0.4, now + t + 0.02);
       g.gain.exponentialRampToValueAtTime(0.0001, now + t + d);
@@ -110,13 +115,14 @@ async function listCams() {
   try {
     const devs = await navigator.mediaDevices.enumerateDevices();
     const vids = devs.filter(d => d.kind === 'videoinput');
+    const keep = cams.value;
     cams.innerHTML = '';
     vids.forEach((d, i) => {
       const o = document.createElement('option');
-      o.value = d.deviceId;
-      o.textContent = d.label || ('Camera ' + (i + 1));
+      o.value = d.deviceId; o.textContent = d.label || ('Camera ' + (i + 1));
       cams.appendChild(o);
     });
+    if (keep) cams.value = keep;
     if (!vids.length) cams.innerHTML = '<option>Geen camera gevonden</option>';
   } catch (e) {}
 }
@@ -126,67 +132,90 @@ async function startCam(deviceId) {
   const constraints = { video: deviceId ? { deviceId: { exact: deviceId } } : { facingMode: 'environment' }, audio: false };
   stream = await navigator.mediaDevices.getUserMedia(constraints);
   vid.srcObject = stream;
-  await listCams(); // labels now available
+  ref = null; // new camera -> need a new background
+  await listCams();
+}
+
+function readLum(y0, y1) {
+  const data = ctx.getImageData(0, y0, W, y1 - y0).data;
+  const N = (y1 - y0) * W;
+  for (let p = 0, i = 0; p < N; p++, i += 4) {
+    cur[p] = 0.299 * data[i] + 0.587 * data[i + 1] + 0.114 * data[i + 2];
+  }
+  return N;
 }
 
 function sample() {
   if (!running) return;
   try {
-    ctx.drawImage(vid, 0, 0, cv.width, cv.height);
-    const y0 = 0, y1 = topHalf ? Math.floor(cv.height / 2) : cv.height;
-    const data = ctx.getImageData(0, y0, cv.width, y1 - y0).data;
-    let sum = 0, n = 0, bright = 0, peak = 0;
-    for (let i = 0; i < data.length; i += 4) {
-      const lum = 0.299 * data[i] + 0.587 * data[i + 1] + 0.114 * data[i + 2];
-      sum += lum; n++;
-      if (lum > 210) bright++;
-      if (lum > peak) peak = lum;
-    }
-    const mean = n ? sum / n : 0;
-    const bf = n ? bright / n : 0;            // fraction of very-bright pixels
-    brightEl.textContent = 'licht: ' + Math.round(mean);
-    const s = parseFloat(sens.value);
-    const now = performance.now();
-    if (baseline == null) { baseline = mean; baselineBright = bf; }
-    else {
-      const relJump = 0.45 - s * 0.35;        // mean must rise by this fraction
-      const absFloor = 14 - s * 10;           // and at least this many levels
-      const brightJump = 0.016 - s * 0.014;   // extra fraction of bright pixels
-      const meanSpike = (mean - baseline > absFloor) && (mean > baseline * (1 + relJump));
-      const burst = (bf - baselineBright) > brightJump;        // localized new bright pixels
-      const strongBurst = (bf - baselineBright) > brightJump * 2.2;
-      const dark = baseline < 150;            // only against a dark/night sky
-      const hot = peak > 230;                 // a genuine bright point exists
-      if (dark && hot && ((meanSpike && burst) || strongBurst) && now - lastFire > 1000) {
-        lastFire = now; count++; countEl.textContent = count + ' 🎆';
-        flash.style.opacity = '1'; setTimeout(() => flash.style.opacity = '0', 200);
-        beep(); sendBeep();
+    ctx.drawImage(vid, 0, 0, W, H);
+    const y0 = 0, y1 = topHalf ? (H >> 1) : H;
+    const N = readLum(y0, y1);
+
+    if (wantCapture || ref === null) {
+      if (wantCapture) {
+        ref = cur.slice(0, N);
+        wantCapture = false;
+        hintEl.textContent = 'achtergrond vastgelegd ✓';
+        setTimeout(() => { if (ref) hintEl.textContent = ''; }, 1500);
+      } else {
+        hintEl.textContent = 'druk 📸 Achtergrond (richt op lege lucht)';
       }
-      const a = mean < baseline ? 0.2 : 0.04;
-      baseline = baseline * (1 - a) + mean * a;
-      const ab = bf < baselineBright ? 0.25 : 0.05;
-      baselineBright = baselineBright * (1 - ab) + bf * ab;
+      raf = requestAnimationFrame(sample); return;
     }
+
+    // global shift = average change (camera auto-exposure / overall brightness)
+    let shiftSum = 0;
+    for (let p = 0; p < N; p++) shiftSum += cur[p] - ref[p];
+    const shift = shiftSum / N;
+
+    // count pixels that got much BRIGHTER than the base, beyond the global shift
+    const s = parseFloat(sens.value);
+    const delta = 55 - s * 32;            // per-pixel brightening needed (23..55)
+    let changed = 0, peak = 0;
+    for (let p = 0; p < N; p++) {
+      const d = (cur[p] - ref[p]) - shift;
+      if (d > delta) changed++;
+      if (d > peak) peak = d;
+    }
+
+    const bigNeed = Math.max(3, Math.round((0.02 - s * 0.015) * N)); // big bloom
+    const smallNeed = 6, peakHot = 100;                              // small distant burst
+    const rising = changed > prevChanged;
+    const now = performance.now();
+    dbgEl.textContent = 'nieuw: ' + changed + ' · piek: ' + Math.round(peak);
+
+    if (rising && now - lastFire > 600 &&
+        ((peak > peakHot && changed >= smallNeed) || changed >= bigNeed)) {
+      lastFire = now; count++; countEl.textContent = count + ' 🎆';
+      flash.style.opacity = '1'; setTimeout(() => flash.style.opacity = '0', 180);
+      beep(); sendBeep();
+    }
+    prevChanged = changed;
+
+    // let persistent new things (a car that parks and stays) slowly join the background
+    for (let p = 0; p < N; p++) ref[p] += 0.01 * (cur[p] - ref[p]);
   } catch (e) {}
   raf = requestAnimationFrame(sample);
 }
 
-async function sendBeep() {
-  if (!btChar) return;
-  try { await btChar.writeValue(new Uint8Array([49])); } catch (e) {}
-}
+async function sendBeep() { if (btChar) { try { await btChar.writeValue(new Uint8Array([49])); } catch (e) {} } }
 
 toggle.onclick = () => {
   running = !running;
   toggle.textContent = running ? 'STOP' : 'START';
   toggle.className = 'big ' + (running ? 'stop' : 'start');
   edge.classList.toggle('on', running);
-  baseline = null;
-  if (running) { if (audioCtx && audioCtx.state === 'suspended') audioCtx.resume(); sample(); }
-  else cancelAnimationFrame(raf);
+  if (running) {
+    if (audioCtx && audioCtx.state === 'suspended') audioCtx.resume();
+    wantCapture = true;          // auto-capture background on start
+    prevChanged = 0;
+    sample();
+  } else { cancelAnimationFrame(raf); hintEl.textContent = ''; }
 };
-roibtn.onclick = () => { topHalf = !topHalf; roibtn.classList.toggle('on', topHalf); roi.classList.toggle('show', topHalf); };
-cams.onchange = () => startCam(cams.value).catch(()=>{});
+capbtn.onclick = () => { wantCapture = true; };
+roibtn.onclick = () => { topHalf = !topHalf; roibtn.classList.toggle('on', topHalf); roi.classList.toggle('show', topHalf); ref = null; };
+cams.onchange = () => startCam(cams.value).catch(() => {});
 document.getElementById('refresh').onclick = () => listCams();
 
 btbtn.onclick = async () => {
@@ -198,15 +227,11 @@ btbtn.onclick = async () => {
     const svc = await server.getPrimaryService(SERVICE_UUID);
     btChar = await svc.getCharacteristic(CHAR_UUID);
     btstatus.textContent = 'zoemer: verbonden';
-    dev.addEventListener('gattserverdisconnected', () => { btChar = null; btstatus.textContent = 'zoemer: niet verbonden'; });
+    dev.addEventListener('gattserverdisconnected', () => { btChar = null; btstatus.textContent = 'zoemer: uit'; });
   } catch (e) { btstatus.textContent = 'zoemer: mislukt'; }
 };
 
-(async () => {
-  try { await startCam(); } catch (e) {
-    try { await listCams(); } catch (_) {}
-  }
-})();
+(async () => { try { await startCam(); } catch (e) { try { await listCams(); } catch (_) {} } })();
 </script>
 </body>
 </html>
