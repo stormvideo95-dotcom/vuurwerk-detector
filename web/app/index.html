@@ -1,0 +1,201 @@
+<!DOCTYPE html>
+<html lang="nl">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>Vuurwerk Detector — PC</title>
+<style>
+  :root { color-scheme: dark; }
+  * { box-sizing: border-box; }
+  body { margin:0; background:#0b0f1a; color:#e9eefb; font-family:-apple-system,system-ui,sans-serif; }
+  .wrap { max-width:860px; margin:0 auto; padding:16px; }
+  h1 { font-size:22px; margin:6px 0 2px; }
+  .sub { color:#9fb0c8; margin:0 0 14px; font-size:14px; }
+  .stage { position:relative; background:#000; border-radius:14px; overflow:hidden; aspect-ratio:16/9; }
+  video { width:100%; height:100%; object-fit:cover; display:block; }
+  .edge { position:absolute; inset:0; border:2px solid #9fb0c8; pointer-events:none; border-radius:14px; }
+  .edge.on { border-color:#ff7a45; }
+  .roi { position:absolute; left:0; right:0; top:0; height:50%; border:2px dashed #ff7a45; pointer-events:none; display:none; }
+  .roi.show { display:block; }
+  .flash { position:absolute; inset:0; background:rgba(255,170,60,.35); opacity:0; pointer-events:none; }
+  .hud { position:absolute; top:10px; left:12px; right:12px; display:flex; justify-content:space-between; font-size:15px; text-shadow:0 1px 2px #000; }
+  .count { font-size:22px; font-weight:700; }
+  .controls { margin-top:14px; display:flex; flex-direction:column; gap:12px; }
+  .row { display:flex; gap:10px; align-items:center; flex-wrap:wrap; }
+  button, select { font:inherit; }
+  select { background:#121a2b; color:#e9eefb; border:1px solid #22304a; border-radius:10px; padding:10px 12px; flex:1; min-width:180px; }
+  .btn { background:#1a2536; color:#cdd8e8; border:none; border-radius:12px; padding:12px 16px; cursor:pointer; }
+  .btn.on { background:#2a3a28; border:1px solid #5dca75; }
+  .big { font-size:18px; font-weight:700; padding:14px 22px; border-radius:14px; }
+  .start { background:#ff7a45; color:#1a0d06; } .stop { background:#e24b4a; color:#1a0d06; }
+  label.s { color:#9fb0c8; font-size:13px; }
+  input[type=range] { flex:1; accent-color:#ff7a45; }
+  .pill { background:#121a2b; border:1px solid #22304a; border-radius:12px; padding:10px 12px; font-size:14px; }
+</style>
+</head>
+<body>
+<div class="wrap">
+  <h1>🎆 Vuurwerk Detector — PC</h1>
+  <p class="sub">Kies een camera, richt op de lucht, en de PC piept als er vuurwerk is.</p>
+
+  <div class="stage">
+    <video id="vid" autoplay muted playsinline></video>
+    <div class="roi" id="roi"></div>
+    <div class="edge" id="edge"></div>
+    <div class="flash" id="flash"></div>
+    <div class="hud"><span class="count" id="count">0 🎆</span><span id="bright">licht: –</span></div>
+  </div>
+
+  <div class="controls">
+    <div class="row">
+      <select id="cams"><option>Camera laden…</option></select>
+      <button class="btn" id="refresh">↻</button>
+    </div>
+    <div class="row">
+      <button class="big start" id="toggle">START</button>
+      <button class="btn" id="roibtn">Alleen bovenste helft</button>
+      <button class="btn" id="btbtn">🔵 Verbind zoemer (optioneel)</button>
+    </div>
+    <div class="row">
+      <label class="s">gevoeligheid</label>
+      <input type="range" id="sens" min="0" max="1" step="0.01" value="0.5" />
+      <span class="pill" id="btstatus">zoemer: niet verbonden</span>
+    </div>
+  </div>
+</div>
+
+<script>
+const vid = document.getElementById('vid');
+const cams = document.getElementById('cams');
+const countEl = document.getElementById('count');
+const brightEl = document.getElementById('bright');
+const edge = document.getElementById('edge');
+const roi = document.getElementById('roi');
+const flash = document.getElementById('flash');
+const sens = document.getElementById('sens');
+const toggle = document.getElementById('toggle');
+const roibtn = document.getElementById('roibtn');
+const btbtn = document.getElementById('btbtn');
+const btstatus = document.getElementById('btstatus');
+
+const SERVICE_UUID = '0000fff0-0000-1000-8000-00805f9b34fb';
+const CHAR_UUID = '0000fff1-0000-1000-8000-00805f9b34fb';
+
+let running = false, topHalf = false, count = 0;
+let baseline = null, lastFire = 0, raf = 0, stream = null;
+let btChar = null;
+
+const cv = document.createElement('canvas'); cv.width = 80; cv.height = 45;
+const ctx = cv.getContext('2d', { willReadFrequently: true });
+
+let audioCtx = null;
+function beep() {
+  try {
+    if (!audioCtx) audioCtx = new (window.AudioContext || window.webkitAudioContext)();
+    const now = audioCtx.currentTime;
+    const seq = [[0, 0.33], [0.42, 0.15]];
+    for (const [t, d] of seq) {
+      const o = audioCtx.createOscillator(), g = audioCtx.createGain();
+      o.type = 'square'; o.frequency.value = 880;
+      o.connect(g); g.connect(audioCtx.destination);
+      g.gain.setValueAtTime(0.0001, now + t);
+      g.gain.exponentialRampToValueAtTime(0.4, now + t + 0.02);
+      g.gain.exponentialRampToValueAtTime(0.0001, now + t + d);
+      o.start(now + t); o.stop(now + t + d + 0.02);
+    }
+  } catch (e) {}
+}
+
+async function listCams() {
+  try {
+    const devs = await navigator.mediaDevices.enumerateDevices();
+    const vids = devs.filter(d => d.kind === 'videoinput');
+    cams.innerHTML = '';
+    vids.forEach((d, i) => {
+      const o = document.createElement('option');
+      o.value = d.deviceId;
+      o.textContent = d.label || ('Camera ' + (i + 1));
+      cams.appendChild(o);
+    });
+    if (!vids.length) cams.innerHTML = '<option>Geen camera gevonden</option>';
+  } catch (e) {}
+}
+
+async function startCam(deviceId) {
+  if (stream) stream.getTracks().forEach(t => t.stop());
+  const constraints = { video: deviceId ? { deviceId: { exact: deviceId } } : { facingMode: 'environment' }, audio: false };
+  stream = await navigator.mediaDevices.getUserMedia(constraints);
+  vid.srcObject = stream;
+  await listCams(); // labels now available
+}
+
+function sample() {
+  if (!running) return;
+  try {
+    ctx.drawImage(vid, 0, 0, cv.width, cv.height);
+    const y0 = 0, y1 = topHalf ? Math.floor(cv.height / 2) : cv.height;
+    const data = ctx.getImageData(0, y0, cv.width, y1 - y0).data;
+    let sum = 0, n = 0;
+    for (let i = 0; i < data.length; i += 4) {
+      sum += 0.299 * data[i] + 0.587 * data[i + 1] + 0.114 * data[i + 2];
+      n++;
+    }
+    const b = n ? sum / n : 0;
+    brightEl.textContent = 'licht: ' + Math.round(b);
+    const s = parseFloat(sens.value);
+    if (baseline == null) baseline = b;
+    else {
+      const relJump = 0.55 - s * 0.45;
+      const absFloor = 18 - s * 12;
+      const now = performance.now();
+      if (b - baseline > absFloor && b > baseline * (1 + relJump) && now - lastFire > 1200) {
+        lastFire = now; count++; countEl.textContent = count + ' 🎆';
+        flash.style.opacity = '1'; setTimeout(() => flash.style.opacity = '0', 200);
+        beep(); sendBeep();
+      }
+      const a = b < baseline ? 0.2 : 0.03;
+      baseline = baseline * (1 - a) + b * a;
+    }
+  } catch (e) {}
+  raf = requestAnimationFrame(sample);
+}
+
+async function sendBeep() {
+  if (!btChar) return;
+  try { await btChar.writeValue(new Uint8Array([49])); } catch (e) {}
+}
+
+toggle.onclick = () => {
+  running = !running;
+  toggle.textContent = running ? 'STOP' : 'START';
+  toggle.className = 'big ' + (running ? 'stop' : 'start');
+  edge.classList.toggle('on', running);
+  baseline = null;
+  if (running) { if (audioCtx && audioCtx.state === 'suspended') audioCtx.resume(); sample(); }
+  else cancelAnimationFrame(raf);
+};
+roibtn.onclick = () => { topHalf = !topHalf; roibtn.classList.toggle('on', topHalf); roi.classList.toggle('show', topHalf); };
+cams.onchange = () => startCam(cams.value).catch(()=>{});
+document.getElementById('refresh').onclick = () => listCams();
+
+btbtn.onclick = async () => {
+  if (!navigator.bluetooth) { btstatus.textContent = 'zoemer: geen Web Bluetooth'; return; }
+  try {
+    btstatus.textContent = 'zoemer: zoeken…';
+    const dev = await navigator.bluetooth.requestDevice({ filters: [{ services: [SERVICE_UUID] }, { name: 'VuurwerkBeeper' }], optionalServices: [SERVICE_UUID] });
+    const server = await dev.gatt.connect();
+    const svc = await server.getPrimaryService(SERVICE_UUID);
+    btChar = await svc.getCharacteristic(CHAR_UUID);
+    btstatus.textContent = 'zoemer: verbonden';
+    dev.addEventListener('gattserverdisconnected', () => { btChar = null; btstatus.textContent = 'zoemer: niet verbonden'; });
+  } catch (e) { btstatus.textContent = 'zoemer: mislukt'; }
+};
+
+(async () => {
+  try { await startCam(); } catch (e) {
+    try { await listCams(); } catch (_) {}
+  }
+})();
+</script>
+</body>
+</html>

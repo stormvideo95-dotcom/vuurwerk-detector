@@ -61,7 +61,9 @@ jobs:
       - name: Assemble site
         run: |
           cp web/index.html web/manifest.json site/
-          ls -la site
+          mkdir -p site/app
+          cp web/app/index.html site/app/
+          ls -la site site/app
 
       - name: Setup Pages
         uses: actions/configure-pages@v5
