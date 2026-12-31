@@ -23,6 +23,10 @@
   .hint { position:absolute; left:0; right:0; bottom:12px; text-align:center; color:#ffd9c4; font-size:14px; text-shadow:0 1px 3px #000; }
   .verdict { position:absolute; top:50%; left:0; right:0; transform:translateY(-50%); text-align:center; font-size:30px; font-weight:800; text-shadow:0 2px 10px #000; pointer-events:none; opacity:0; transition:opacity .08s; }
   .boom { position:absolute; top:14px; left:50%; transform:translateX(-50%); font-size:28px; font-weight:800; color:#ffd36b; text-shadow:0 2px 10px #000; pointer-events:none; opacity:0; transition:opacity .06s; }
+  .zones, .zonedraw { position:absolute; inset:0; pointer-events:none; }
+  .zone { position:absolute; background:rgba(226,75,74,.26); border:2px solid #e24b4a; border-radius:6px; }
+  .zone .x { position:absolute; top:-11px; right:-11px; width:22px; height:22px; background:#e24b4a; color:#fff; border-radius:50%; font-size:14px; line-height:22px; text-align:center; pointer-events:auto; cursor:pointer; }
+  .preview { position:absolute; background:rgba(226,75,74,.2); border:2px dashed #e24b4a; }
   .controls { margin-top:14px; display:flex; flex-direction:column; gap:12px; }
   .row { display:flex; gap:10px; align-items:center; flex-wrap:wrap; }
   select { background:#121a2b; color:#e9eefb; border:1px solid #22304a; border-radius:10px; padding:10px 12px; flex:1; min-width:180px; font:inherit; }
@@ -50,6 +54,8 @@
     <div class="hint" id="hint"></div>
     <div class="verdict" id="verdict"></div>
     <div class="boom" id="boom">💥 BOOM</div>
+    <div class="zones" id="zones"></div>
+    <div class="zonedraw" id="zonedraw"></div>
   </div>
 
   <div class="row" id="recentrow" style="margin-top:10px; overflow-x:auto;">
@@ -79,6 +85,11 @@
       <button class="btn cap" id="capbtn">📸 Achtergrond</button>
       <button class="btn" id="roibtn">Alleen bovenste helft</button>
       <button class="btn" id="btbtn">🔵 Zoemer</button>
+    </div>
+    <div class="row">
+      <button class="btn" id="addzone">🚫 Negeerzone tekenen</button>
+      <button class="btn" id="clearzone">🗑 zones wissen</button>
+      <span class="s">sleep rechthoeken over lichten die je wil negeren — meerdere kan</span>
     </div>
     <div class="row">
       <label class="s">gevoeligheid</label>
@@ -235,6 +246,64 @@ function fireFirework() {
   addRecent();
   if (recOn) captureBurst(lastFx, lastFy);
 }
+
+// ---- ignore zones (draw rectangles to exclude from detection) ----
+let zones = [], addingZone = false, maskArr = null;
+const stageEl = document.querySelector('.stage');
+const zonesEl = document.getElementById('zones');
+const zonedraw = document.getElementById('zonedraw');
+
+function renderZones() {
+  zonesEl.innerHTML = '';
+  zones.forEach((z, i) => {
+    const d = document.createElement('div'); d.className = 'zone';
+    d.style.left = (z.x * 100) + '%'; d.style.top = (z.y * 100) + '%';
+    d.style.width = (z.w * 100) + '%'; d.style.height = (z.h * 100) + '%';
+    const x = document.createElement('div'); x.className = 'x'; x.textContent = '×';
+    x.onclick = () => { zones.splice(i, 1); renderZones(); buildMask(); };
+    d.appendChild(x); zonesEl.appendChild(d);
+  });
+}
+
+function buildMask() {
+  if (!zones.length) { maskArr = null; return; }
+  const rows = topHalf ? (H >> 1) : H;
+  maskArr = new Uint8Array(W * rows);
+  for (let gy = 0; gy < rows; gy++) {
+    const fy = topHalf ? ((gy + 0.5) / rows) * 0.5 : (gy + 0.5) / rows;
+    for (let gx = 0; gx < W; gx++) {
+      const fx = (gx + 0.5) / W; let ex = 0;
+      for (const z of zones) { if (fx >= z.x && fx <= z.x + z.w && fy >= z.y && fy <= z.y + z.h) { ex = 1; break; } }
+      maskArr[gy * W + gx] = ex;
+    }
+  }
+}
+
+function stageFrac(ev) {
+  const r = stageEl.getBoundingClientRect();
+  return { x: clamp((ev.clientX - r.left) / r.width, 0, 1), y: clamp((ev.clientY - r.top) / r.height, 0, 1) };
+}
+let dragStart = null, previewEl = null;
+zonedraw.addEventListener('pointerdown', (ev) => {
+  if (!addingZone) return;
+  dragStart = stageFrac(ev);
+  previewEl = document.createElement('div'); previewEl.className = 'preview'; zonedraw.appendChild(previewEl);
+  try { zonedraw.setPointerCapture(ev.pointerId); } catch (e) {}
+});
+zonedraw.addEventListener('pointermove', (ev) => {
+  if (!addingZone || !dragStart || !previewEl) return;
+  const p = stageFrac(ev);
+  const x = Math.min(dragStart.x, p.x), y = Math.min(dragStart.y, p.y), w = Math.abs(p.x - dragStart.x), h = Math.abs(p.y - dragStart.y);
+  previewEl.style.left = (x * 100) + '%'; previewEl.style.top = (y * 100) + '%'; previewEl.style.width = (w * 100) + '%'; previewEl.style.height = (h * 100) + '%';
+});
+zonedraw.addEventListener('pointerup', (ev) => {
+  if (!addingZone || !dragStart) return;
+  const p = stageFrac(ev);
+  const x = Math.min(dragStart.x, p.x), y = Math.min(dragStart.y, p.y), w = Math.abs(p.x - dragStart.x), h = Math.abs(p.y - dragStart.y);
+  if (previewEl) { previewEl.remove(); previewEl = null; }
+  dragStart = null;
+  if (w > 0.02 && h > 0.02) { zones.push({ x, y, w, h }); renderZones(); buildMask(); }
+});
 
 async function getGifenc() {
   if (!gifencMod) gifencMod = await import('https://cdn.jsdelivr.net/npm/gifenc@1.0.3/dist/gifenc.esm.js');
@@ -595,24 +664,27 @@ function sample() {
       raf = requestAnimationFrame(sample); return;
     }
 
-    // global shift = average change (camera auto-exposure / overall brightness)
-    let shiftSum = 0;
-    for (let p = 0; p < N; p++) shiftSum += cur[p] - ref[p];
-    const shift = shiftSum / N;
+    // global shift = average change (camera auto-exposure / overall brightness), ignoring masked zones
+    let shiftSum = 0, shiftN = 0;
+    for (let p = 0; p < N; p++) { if (maskArr && maskArr[p]) continue; shiftSum += cur[p] - ref[p]; shiftN++; }
+    const shift = shiftN ? shiftSum / shiftN : 0;
 
-    // count pixels that got much BRIGHTER than the base, beyond the global shift
+    // count pixels that got much BRIGHTER than the base, beyond the global shift (skip ignore-zones)
     const s = parseFloat(sens.value);
     const delta = 55 - s * 32;            // per-pixel brightening needed (23..55)
-    let changed = 0, peak = 0, peakP = 0;
+    let changed = 0, peak = 0, peakP = -1;
     for (let p = 0; p < N; p++) {
+      if (maskArr && maskArr[p]) continue;
       const d = (cur[p] - ref[p]) - shift;
       if (d > delta) changed++;
       if (d > peak) { peak = d; peakP = p; }
     }
 
     const rows = y1 - y0;
-    lastFx = ((peakP % W) + 0.5) / W;
-    lastFy = (Math.floor(peakP / W) + 0.5) / rows;
+    if (peakP >= 0) {
+      lastFx = ((peakP % W) + 0.5) / W;
+      lastFy = (Math.floor(peakP / W) + 0.5) / rows;
+    }
     if (aiOn && mobilenetModel) updateCrop(lastFx, lastFy); // live crop for teaching
 
     const bigNeed = Math.max(3, Math.round((0.02 - s * 0.015) * N)); // big bloom
@@ -667,11 +739,12 @@ toggle.onclick = () => {
     if (audioCtx && audioCtx.state === 'suspended') audioCtx.resume();
     wantCapture = true;          // auto-capture background on start
     prevChanged = 0;
+    buildMask();
     sample();
   } else { cancelAnimationFrame(raf); hintEl.textContent = ''; }
 };
 capbtn.onclick = () => { wantCapture = true; };
-roibtn.onclick = () => { topHalf = !topHalf; roibtn.classList.toggle('on', topHalf); roi.classList.toggle('show', topHalf); ref = null; };
+roibtn.onclick = () => { topHalf = !topHalf; roibtn.classList.toggle('on', topHalf); roi.classList.toggle('show', topHalf); ref = null; buildMask(); };
 cams.onchange = () => startCam(cams.value).catch(() => {});
 document.getElementById('refresh').onclick = () => listCams();
 
@@ -706,6 +779,14 @@ document.getElementById('upfw').onclick = () => { if (!mobilenetModel) { aistatu
 document.getElementById('upl').onclick = () => { if (!mobilenetModel) { aistatus.textContent = 'zet 🤖 AI eerst aan'; return; } filel.click(); };
 filefw.onchange = async () => { await teachFromFiles(filefw.files, 'vuurwerk'); filefw.value = ''; };
 filel.onchange = async () => { await teachFromFiles(filel.files, 'licht'); filel.value = ''; };
+
+document.getElementById('addzone').onclick = () => {
+  addingZone = !addingZone;
+  document.getElementById('addzone').classList.toggle('on', addingZone);
+  zonedraw.style.pointerEvents = addingZone ? 'auto' : 'none';
+  hintEl.textContent = addingZone ? 'sleep een rechthoek over een zone om te negeren (meerdere kan)' : '';
+};
+document.getElementById('clearzone').onclick = () => { zones = []; renderZones(); buildMask(); };
 
 recchk.onchange = () => {
   recOn = recchk.checked;
