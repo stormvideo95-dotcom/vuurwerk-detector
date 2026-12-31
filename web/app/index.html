@@ -52,6 +52,11 @@
     <div class="boom" id="boom">💥 BOOM</div>
   </div>
 
+  <div class="row" id="recentrow" style="margin-top:10px; overflow-x:auto;">
+    <span class="s" style="flex:0 0 auto;">Recent 🎆</span>
+    <div id="recent" style="display:flex; gap:6px;"></div>
+  </div>
+
   <div class="controls">
     <div class="row">
       <select id="cams"><option>Camera laden…</option></select>
@@ -164,6 +169,7 @@ const boomchk = document.getElementById('boomchk');
 const boomEl = document.getElementById('boom');
 const boomsens = document.getElementById('boomsens');
 const boominfo = document.getElementById('boominfo');
+const recentEl = document.getElementById('recent');
 
 const SERVICE_UUID = '0000fff0-0000-1000-8000-00805f9b34fb';
 const CHAR_UUID = '0000fff1-0000-1000-8000-00805f9b34fb';
@@ -188,13 +194,34 @@ let recOn = false, strictOn = false, capturing = false, gifencMod = null, dirHan
 const recaps = [];
 const capC = document.createElement('canvas'); capC.width = 240; capC.height = 240;
 const capx = capC.getContext('2d', { willReadFrequently: true });
+const recentC = document.createElement('canvas'); recentC.width = 120; recentC.height = 120;
+const recx = recentC.getContext('2d');
 const clamp = (v, a, b) => Math.max(a, Math.min(b, v));
 const sleep = (ms) => new Promise(r => setTimeout(r, ms));
+const recentBoom = () => (performance.now() - lastBoom) < 2500; // sound lags the flash
+
+function addRecent() {
+  const vw = vid.videoWidth || 640, vh = vid.videoHeight || 360;
+  const roiH = topHalf ? vh / 2 : vh;
+  const size = Math.min(vw, roiH) * 0.3;
+  const sx = clamp(lastFx * vw - size / 2, 0, vw - size);
+  const sy = clamp(lastFy * roiH - size / 2, 0, roiH - size);
+  try { recx.drawImage(vid, sx, sy, size, size, 0, 0, recentC.width, recentC.height); } catch (e) { return; }
+  const img = document.createElement('img');
+  img.src = recentC.toDataURL('image/png');
+  const t = new Date();
+  img.title = t.getHours() + ':' + String(t.getMinutes()).padStart(2, '0') + (boomOn && recentBoom() ? ' • met boom 💥' : '');
+  img.style.cssText = 'width:56px;height:56px;object-fit:cover;border-radius:8px;border:1px solid ' +
+    (boomOn && recentBoom() ? '#ffd36b' : '#ff7a45') + ';flex:0 0 auto;';
+  recentEl.prepend(img);
+  while (recentEl.children.length > 14) recentEl.removeChild(recentEl.lastChild);
+}
 
 function fireFirework() {
   count++; countEl.textContent = count + ' 🎆';
   flash.style.opacity = '1'; setTimeout(() => flash.style.opacity = '0', 180);
   beep(); sendBeep();
+  addRecent();
   if (recOn) captureBurst(lastFx, lastFy);
 }
 
@@ -556,8 +583,10 @@ function sample() {
       lastFire = now;
       if (aiOn && knn && knn.getNumClasses() >= 2) {
         updateCrop(lastFx, lastFy);
+        // a recent boom lowers the AI bar — sound helps confirm it's firework
+        const thr = Math.max(0.2, (strictOn ? 0.7 : 0.55) - (boomOn && recentBoom() ? 0.2 : 0));
         classify().then((r) => {
-          if (r && r.label === 'vuurwerk' && (r.confidences.vuurwerk || 0) >= (strictOn ? 0.7 : 0.55)) fireFirework();
+          if (r && r.label === 'vuurwerk' && (r.confidences.vuurwerk || 0) >= thr) fireFirework();
         }).catch(() => {});
       } else {
         fireFirework();
