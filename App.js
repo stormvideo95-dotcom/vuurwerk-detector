@@ -48,6 +48,37 @@ export default function App() {
   const fullFrameRef = useRef(fullFrame);
   fullFrameRef.current = fullFrame;
 
+  // camera zoom / lens
+  const [zoom, setZoom] = useState(0);
+  const [lens, setLens] = useState(undefined);
+  const [zoomLabel, setZoomLabel] = useState('1x');
+  const lensesRef = useRef([]);
+
+  const onCameraReady = useCallback(async () => {
+    try {
+      const l = await cameraRef.current?.getAvailableLensesAsync?.();
+      if (Array.isArray(l)) lensesRef.current = l;
+    } catch (e) {}
+  }, []);
+
+  const pickZoom = useCallback((label) => {
+    if (label === '0.5x') {
+      const l = lensesRef.current || [];
+      const uw = l.find((n) => /ultra|0\.5|wide/i.test(String(n)));
+      if (uw) setLens(uw);
+      else if (l.length > 1) setLens(l[l.length - 1]);
+      else setLens(undefined);
+      setZoom(0);
+    } else if (label === '2x') {
+      setLens(undefined);
+      setZoom(0.4);
+    } else {
+      setLens(undefined);
+      setZoom(0);
+    }
+    setZoomLabel(label);
+  }, []);
+
   const deviceRef = useRef(null);
   const detectorRef = useRef(makeDetector());
   const runningRef = useRef(false);
@@ -272,6 +303,9 @@ export default function App() {
           facing="back"
           animateShutter={false}
           enableTorch={false}
+          zoom={zoom}
+          selectedLens={lens}
+          onCameraReady={onCameraReady}
         />
 
         {/* sky box (hidden in full-screen mode) */}
@@ -341,6 +375,20 @@ export default function App() {
               {voiceOn ? '🎙 stem aan' : '🎙 stem uit'}
             </Text>
           </Pressable>
+        </View>
+
+        <View style={styles.row}>
+          {['0.5x', '1x', '2x'].map((z) => (
+            <Pressable
+              key={z}
+              style={[styles.zoomBtn, zoomLabel === z && styles.zoomBtnOn]}
+              onPress={() => pickZoom(z)}
+            >
+              <Text style={[styles.zoomBtnText, zoomLabel === z && styles.zoomBtnTextOn]}>
+                {z}
+              </Text>
+            </Pressable>
+          ))}
         </View>
 
         <Pressable
@@ -455,6 +503,16 @@ const styles = StyleSheet.create({
   },
   fullBtnOn: { backgroundColor: '#3a2a16', borderWidth: 1, borderColor: '#ff7a45' },
   fullBtnText: { color: '#cdd8e8', fontSize: 14 },
+  zoomBtn: {
+    flex: 1,
+    backgroundColor: '#1a2536',
+    paddingVertical: 12,
+    borderRadius: 12,
+    alignItems: 'center',
+  },
+  zoomBtnOn: { backgroundColor: '#ff7a45' },
+  zoomBtnText: { color: '#cdd8e8', fontSize: 15, fontWeight: '500' },
+  zoomBtnTextOn: { color: '#1a0d06', fontWeight: '700' },
   fullFrameEdge: {
     ...StyleSheet.absoluteFillObject,
     borderWidth: 2,
