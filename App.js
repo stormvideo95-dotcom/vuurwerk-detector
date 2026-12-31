@@ -43,6 +43,11 @@ export default function App() {
   const boxRef = useRef(box);
   boxRef.current = box;
 
+  // full-screen mode: no box, analyse the whole frame
+  const [fullFrame, setFullFrame] = useState(false);
+  const fullFrameRef = useRef(fullFrame);
+  fullFrameRef.current = fullFrame;
+
   const deviceRef = useRef(null);
   const detectorRef = useRef(makeDetector());
   const runningRef = useRef(false);
@@ -108,7 +113,10 @@ export default function App() {
           compress: 0,
           format: SaveFormat.JPEG,
         });
-        const b = brightnessInBox(out.base64, boxRef.current);
+        const area = fullFrameRef.current
+          ? { x: 0, y: 0, w: 1, h: 1 }
+          : boxRef.current;
+        const b = brightnessInBox(out.base64, area);
         const res = detectorRef.current.push(b, sensRef.current, Date.now());
         if (alive) setLastBrightness(Math.round(res.brightness));
         if (res.fired && alive) onFirework();
@@ -266,14 +274,24 @@ export default function App() {
           enableTorch={false}
         />
 
-        {/* sky box */}
-        <View
-          style={[styles.box, px, running && styles.boxActive]}
-          {...moveResponder.panHandlers}
-        >
-          <Text style={styles.boxLabel}>lucht</Text>
-          <View style={styles.resizeHandle} {...resizeResponder.panHandlers} />
-        </View>
+        {/* sky box (hidden in full-screen mode) */}
+        {!fullFrame && (
+          <View
+            style={[styles.box, px, running && styles.boxActive]}
+            {...moveResponder.panHandlers}
+          >
+            <Text style={styles.boxLabel}>lucht</Text>
+            <View style={styles.resizeHandle} {...resizeResponder.panHandlers} />
+          </View>
+        )}
+
+        {/* full-screen frame marker */}
+        {fullFrame && (
+          <View
+            style={[styles.fullFrameEdge, running && styles.fullFrameEdgeActive]}
+            pointerEvents="none"
+          />
+        )}
 
         {/* flash overlay */}
         {flash && <View style={styles.flashOverlay} pointerEvents="none" />}
@@ -324,6 +342,15 @@ export default function App() {
             </Text>
           </Pressable>
         </View>
+
+        <Pressable
+          style={[styles.fullBtn, fullFrame && styles.fullBtnOn]}
+          onPress={() => setFullFrame((f) => !f)}
+        >
+          <Text style={styles.fullBtnText}>
+            {fullFrame ? '⛶ Volledig scherm aan — hele beeld' : '⛶ Volledig scherm (geen vak)'}
+          </Text>
+        </Pressable>
       </View>
     </View>
   );
@@ -420,4 +447,18 @@ const styles = StyleSheet.create({
   },
   smallBtnOn: { backgroundColor: '#2a3a28', borderWidth: 1, borderColor: '#5dca75' },
   smallBtnText: { color: '#cdd8e8', fontSize: 14 },
+  fullBtn: {
+    backgroundColor: '#1a2536',
+    paddingVertical: 12,
+    borderRadius: 12,
+    alignItems: 'center',
+  },
+  fullBtnOn: { backgroundColor: '#3a2a16', borderWidth: 1, borderColor: '#ff7a45' },
+  fullBtnText: { color: '#cdd8e8', fontSize: 14 },
+  fullFrameEdge: {
+    ...StyleSheet.absoluteFillObject,
+    borderWidth: 2,
+    borderColor: '#9fb0c8',
+  },
+  fullFrameEdgeActive: { borderColor: '#ff7a45' },
 });
