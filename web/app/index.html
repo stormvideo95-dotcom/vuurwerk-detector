@@ -141,6 +141,24 @@
       <div id="gallery" style="display:flex; gap:8px; flex-wrap:wrap; flex:1;"></div>
       <button class="btn" id="dlall">📥 Download recap</button>
     </div>
+    <div class="row">
+      <button class="btn" id="stormy1" style="background:#ff7a45;color:#1a0d06;font-weight:700;">⚡ Import STORMY 1</button>
+      <span class="s">zet AI + boom + recap + sky-helft in één klik</span>
+    </div>
+    <div class="row" style="flex-wrap:wrap;">
+      <button class="btn" id="hostbtn">📡 Deel deze (code maken)</button>
+      <span class="pill" id="hostinfo">niet gedeeld</span>
+      <input id="joincode" placeholder="code van ander toestel" style="background:#121a2b;color:#e9eefb;border:1px solid #22304a;border-radius:10px;padding:10px;width:160px;font:inherit;" />
+      <button class="btn" id="joinbtn">👁 Monitor toestel</button>
+    </div>
+    <div class="row" id="monitorpanel" style="display:none; flex-wrap:wrap;">
+      <span class="pill" id="monstat">–</span>
+      <button class="btn" id="m_start">▶ / ⏸</button>
+      <button class="btn" id="m_cap">📸 achtergrond</button>
+      <button class="btn" id="m_ai">🤖 AI</button>
+      <button class="btn" id="m_boom">💥 boom</button>
+      <label class="s" style="display:flex;align-items:center;gap:6px;flex:1;min-width:160px;">gev. <input type="range" id="m_sens" min="0" max="1" step="0.01" value="0.5" style="flex:1;" /></label>
+    </div>
   </div>
 </div>
 <script src="https://cdn.jsdelivr.net/npm/@tensorflow/tfjs@4.22.0/dist/tf.min.js"></script>
@@ -787,6 +805,87 @@ document.getElementById('addzone').onclick = () => {
   hintEl.textContent = addingZone ? 'sleep een rechthoek over een zone om te negeren (meerdere kan)' : '';
 };
 document.getElementById('clearzone').onclick = () => { zones = []; renderZones(); buildMask(); };
+
+// ---- STORMY 1 preset ----
+document.getElementById('stormy1').onclick = () => {
+  sens.value = 0.5;
+  if (!aichk.checked) { aichk.checked = true; aichk.onchange(); }
+  if (!recchk.checked) { recchk.checked = true; recchk.onchange(); }
+  if (!boomchk.checked) { boomchk.checked = true; boomchk.onchange(); }
+  boomsens.value = 0.5;
+  if (!topHalf) roibtn.click();
+  hintEl.textContent = '⚡ STORMY 1 geladen ✓';
+  setTimeout(() => { hintEl.textContent = ''; }, 2500);
+};
+
+// ---- device pairing: monitor + control another device (WebRTC / PeerJS) ----
+let peer = null, hostConns = [], monConn = null, hostTimer = 0;
+const hostinfo = document.getElementById('hostinfo');
+const monstat = document.getElementById('monstat');
+const monitorpanel = document.getElementById('monitorpanel');
+function loadPeer() {
+  return new Promise((res, rej) => {
+    if (window.Peer) return res();
+    const s = document.createElement('script');
+    s.src = 'https://cdn.jsdelivr.net/npm/peerjs@1.5.4/dist/peerjs.min.js';
+    s.onload = () => res(); s.onerror = () => rej(); document.head.appendChild(s);
+  });
+}
+function rndCode() { return Math.random().toString(36).slice(2, 7).toUpperCase(); }
+function sendStatus() {
+  const st = { count, running, aiOn, boomOn, sens: parseFloat(sens.value) };
+  hostConns.forEach(c => { try { c.send({ status: st }); } catch (e) {} });
+}
+function applyRemote(msg) {
+  if (!msg || !msg.cmd) return;
+  if (msg.cmd === 'toggleRun') toggle.click();
+  else if (msg.cmd === 'cap') capbtn.click();
+  else if (msg.cmd === 'toggleAI') { aichk.checked = !aichk.checked; aichk.onchange(); }
+  else if (msg.cmd === 'toggleBoom') { boomchk.checked = !boomchk.checked; boomchk.onchange(); }
+  else if (msg.cmd === 'sens') { sens.value = msg.val; }
+  sendStatus();
+}
+document.getElementById('hostbtn').onclick = async () => {
+  try { await loadPeer(); } catch (e) { hostinfo.textContent = 'kon niet laden'; return; }
+  const code = rndCode();
+  if (peer) { try { peer.destroy(); } catch (e) {} }
+  peer = new Peer('vwd-' + code);
+  peer.on('open', () => { hostinfo.textContent = 'CODE: ' + code; });
+  peer.on('error', (e) => { hostinfo.textContent = 'fout: ' + (e.type || 'netwerk'); });
+  peer.on('connection', (conn) => {
+    hostConns.push(conn);
+    conn.on('data', (m) => applyRemote(m));
+    conn.on('open', () => sendStatus());
+    conn.on('close', () => { hostConns = hostConns.filter(c => c !== conn); });
+  });
+  if (!hostTimer) hostTimer = setInterval(sendStatus, 1000);
+};
+document.getElementById('joinbtn').onclick = async () => {
+  try { await loadPeer(); } catch (e) { return; }
+  const code = (document.getElementById('joincode').value || '').trim().toUpperCase();
+  if (!code) return;
+  monitorpanel.style.display = 'flex'; monstat.textContent = 'verbinden…';
+  if (peer) { try { peer.destroy(); } catch (e) {} }
+  peer = new Peer();
+  peer.on('open', () => {
+    monConn = peer.connect('vwd-' + code);
+    monConn.on('open', () => { monstat.textContent = 'verbonden ✓'; });
+    monConn.on('data', (m) => {
+      if (m.status) {
+        const s = m.status;
+        monstat.textContent = (s.running ? '▶ actief' : '⏸ uit') + ' · ' + s.count + ' 🎆 · AI ' + (s.aiOn ? 'aan' : 'uit') + ' · boom ' + (s.boomOn ? 'aan' : 'uit');
+      }
+    });
+    monConn.on('error', () => { monstat.textContent = 'verbinden mislukt'; });
+  });
+  peer.on('error', (e) => { monstat.textContent = 'fout: ' + (e.type || 'netwerk'); });
+};
+function sendCmd(o) { if (monConn && monConn.open) { try { monConn.send(o); } catch (e) {} } }
+document.getElementById('m_start').onclick = () => sendCmd({ cmd: 'toggleRun' });
+document.getElementById('m_cap').onclick = () => sendCmd({ cmd: 'cap' });
+document.getElementById('m_ai').onclick = () => sendCmd({ cmd: 'toggleAI' });
+document.getElementById('m_boom').onclick = () => sendCmd({ cmd: 'toggleBoom' });
+document.getElementById('m_sens').oninput = (e) => sendCmd({ cmd: 'sens', val: parseFloat(e.target.value) });
 
 recchk.onchange = () => {
   recOn = recchk.checked;
