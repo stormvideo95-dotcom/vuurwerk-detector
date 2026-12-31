@@ -1,0 +1,73 @@
+name: Build firmware + flash site
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - 'firmware/**'
+      - 'web/**'
+      - '.github/workflows/flash-site.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  pages: write
+  id-token: write
+
+concurrency:
+  group: pages
+  cancel-in-progress: true
+
+jobs:
+  build-and-deploy:
+    runs-on: ubuntu-latest
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup arduino-cli
+        uses: arduino/setup-arduino-cli@v2
+
+      - name: Install ESP32 core
+        run: |
+          arduino-cli config init
+          arduino-cli config add board_manager.additional_urls https://espressif.github.io/arduino-esp32/package_esp32_index.json
+          arduino-cli core update-index
+          arduino-cli core install esp32:esp32
+
+      - name: Compile firmware (ESP32-C3)
+        run: |
+          arduino-cli compile \
+            --fqbn esp32:esp32:esp32c3 \
+            --output-dir build \
+            firmware/vuurwerk_beeper
+
+      - name: Assemble site
+        run: |
+          mkdir -p site
+          cp web/index.html web/manifest.json site/
+          MERGED=$(find build -name "*.merged.bin" | head -n1)
+          if [ -z "$MERGED" ]; then
+            echo "No merged.bin found, listing build dir:"; ls -la build
+            exit 1
+          fi
+          cp "$MERGED" site/firmware.bin
+          echo "Flash image: $MERGED"
+          ls -la site
+
+      - name: Setup Pages
+        uses: actions/configure-pages@v5
+        with:
+          enablement: true
+
+      - name: Upload Pages artifact
+        uses: actions/upload-pages-artifact@v3
+        with:
+          path: site
+
+      - name: Deploy to GitHub Pages
+        id: deployment
+        uses: actions/deploy-pages@v4

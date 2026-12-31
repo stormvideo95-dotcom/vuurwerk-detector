@@ -1,0 +1,66 @@
+<!DOCTYPE html>
+<html lang="nl">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>Vuurwerk Beeper — flashen</title>
+  <style>
+    :root { color-scheme: dark; }
+    * { box-sizing: border-box; }
+    body {
+      margin: 0; min-height: 100vh;
+      background: #0b0f1a; color: #e9eefb;
+      font-family: -apple-system, system-ui, sans-serif;
+      display: flex; align-items: center; justify-content: center; padding: 24px;
+    }
+    .card {
+      max-width: 520px; width: 100%;
+      background: #121a2b; border: 1px solid #22304a; border-radius: 18px;
+      padding: 28px;
+    }
+    h1 { font-size: 24px; margin: 0 0 6px; }
+    .sub { color: #9fb0c8; margin: 0 0 20px; font-size: 15px; }
+    .step { display: flex; gap: 12px; margin: 14px 0; align-items: flex-start; }
+    .num {
+      flex: 0 0 26px; height: 26px; border-radius: 50%;
+      background: #ff7a45; color: #1a0d06; font-weight: 700;
+      display: flex; align-items: center; justify-content: center; font-size: 14px;
+    }
+    .step p { margin: 0; font-size: 15px; line-height: 1.5; }
+    code { background: #0b0f1a; padding: 2px 6px; border-radius: 6px; color: #ffb48a; }
+    .btnwrap { margin: 22px 0 6px; text-align: center; }
+    esp-web-install-button { --esp-tools-button-color: #ff7a45; --esp-tools-button-text-color: #1a0d06; }
+    .note { color: #7e8ba3; font-size: 13px; margin-top: 18px; line-height: 1.5; }
+    .wire { background: #0b0f1a; border-radius: 10px; padding: 12px 14px; margin-top: 8px; font-size: 14px; }
+    .wire b { color: #ff7a45; }
+  </style>
+</head>
+<body>
+  <div class="card">
+    <h1>🎆 Vuurwerk Beeper flashen</h1>
+    <p class="sub">Zet de firmware op je ESP32-C3 — rechtstreeks vanuit Chrome, geen Arduino nodig.</p>
+
+    <div class="step"><div class="num">1</div><p>Sluit de zoemer aan op de C3:</p></div>
+    <div class="wire">
+      Zoemer <b>+</b> → <code>GPIO 4</code> &nbsp;·&nbsp; Zoemer <b>−</b> → <code>GND</code> &nbsp;(geen weerstand nodig)
+    </div>
+
+    <div class="step"><div class="num">2</div><p>Steek de ESP32-C3 met USB in je computer (Chrome of Edge op desktop).</p></div>
+    <div class="step"><div class="num">3</div><p>Klik op de knop, kies de seriële poort van de C3 en wacht tot het klaar is. De zoemer piept twee keer als hij klaar is.</p></div>
+
+    <div class="btnwrap">
+      <esp-web-install-button manifest="manifest.json">
+        <button slot="activate" style="background:#ff7a45;color:#1a0d06;border:none;padding:14px 28px;border-radius:12px;font-size:16px;font-weight:700;cursor:pointer;">
+          ⚡ Flash de C3
+        </button>
+        <span slot="unsupported">Open deze pagina in Chrome of Edge op een computer (WebSerial nodig).</span>
+        <span slot="not-allowed">Flashen is hier niet toegestaan — gebruik https en een desktopbrowser.</span>
+      </esp-web-install-button>
+    </div>
+
+    <p class="note">Werkt met Chrome of Edge op een computer (gebruikt WebSerial). Na het flashen adverteert de C3 als <code>VuurwerkBeeper</code> en verbind je de app via Bluetooth.</p>
+  </div>
+
+  <script type="module" src="https://unpkg.com/esp-web-tools@10/dist/web/install-button.js?module"></script>
+</body>
+</html>
