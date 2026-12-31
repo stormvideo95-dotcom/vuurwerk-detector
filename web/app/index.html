@@ -64,8 +64,24 @@
       <input type="range" id="sens" min="0" max="1" step="0.01" value="0.5" />
       <span class="pill" id="btstatus">zoemer: uit</span>
     </div>
+    <div class="row">
+      <label class="s" style="display:flex;align-items:center;gap:8px;cursor:pointer;">
+        <input type="checkbox" id="aichk" /> 🤖 AI-check (zoom op de flits)
+      </label>
+      <span class="pill" id="aistatus">AI uit</span>
+    </div>
+    <div class="row" id="teachbar" style="display:none;">
+      <button class="btn" id="teachv">leer 🎆 vuurwerk</button>
+      <button class="btn" id="teachl">leer 💡 licht</button>
+      <button class="btn" id="teachreset">reset</button>
+      <span class="pill" id="teachcount">0 / 0</span>
+      <canvas id="crop" width="112" height="112" style="width:56px;height:56px;border-radius:8px;border:1px solid #22304a;"></canvas>
+    </div>
   </div>
 </div>
+<script src="https://cdn.jsdelivr.net/npm/@tensorflow/tfjs@4.22.0/dist/tf.min.js"></script>
+<script src="https://cdn.jsdelivr.net/npm/@tensorflow-models/mobilenet@2.1.1/dist/mobilenet.min.js"></script>
+<script src="https://cdn.jsdelivr.net/npm/@tensorflow-models/knn-classifier@1.2.6/dist/knn-classifier.min.js"></script>
 
 <script>
 const vid = document.getElementById('vid');
@@ -82,6 +98,12 @@ const capbtn = document.getElementById('capbtn');
 const roibtn = document.getElementById('roibtn');
 const btbtn = document.getElementById('btbtn');
 const btstatus = document.getElementById('btstatus');
+const aichk = document.getElementById('aichk');
+const aistatus = document.getElementById('aistatus');
+const teachbar = document.getElementById('teachbar');
+const teachcount = document.getElementById('teachcount');
+const cropC = document.getElementById('crop');
+const cctx = cropC.getContext('2d');
 
 const SERVICE_UUID = '0000fff0-0000-1000-8000-00805f9b34fb';
 const CHAR_UUID = '0000fff1-0000-1000-8000-00805f9b34fb';
@@ -94,6 +116,52 @@ let running = false, topHalf = false, count = 0;
 let ref = null, wantCapture = false, prevChanged = 0, lastFire = 0, raf = 0, stream = null;
 let btChar = null;
 const cur = new Float32Array(W * H);
+
+// ---- AI (MobileNet features + KNN classifier, trained live) ----
+let aiOn = false, mobilenetModel = null, knn = null, aiLoading = false;
+let teachV = 0, teachL = 0, lastFx = 0.5, lastFy = 0.5;
+
+function fireFirework() {
+  count++; countEl.textContent = count + ' 🎆';
+  flash.style.opacity = '1'; setTimeout(() => flash.style.opacity = '0', 180);
+  beep(); sendBeep();
+}
+
+function updateCrop(fx, fy) {
+  const vw = vid.videoWidth || 640, vh = vid.videoHeight || 360;
+  const roiH = topHalf ? vh / 2 : vh;
+  const size = Math.min(vw, roiH) * 0.28;
+  const sx = Math.max(0, Math.min(vw - size, fx * vw - size / 2));
+  const sy = Math.max(0, Math.min(roiH - size, fy * roiH - size / 2));
+  try { cctx.drawImage(vid, sx, sy, size, size, 0, 0, cropC.width, cropC.height); } catch (e) {}
+}
+
+async function loadAI() {
+  if (mobilenetModel || aiLoading) return;
+  aiLoading = true; aistatus.textContent = 'AI laden…';
+  try {
+    mobilenetModel = await mobilenet.load({ version: 2, alpha: 0.5 });
+    knn = knnClassifier.create();
+    aistatus.textContent = 'AI klaar — leer eerst';
+  } catch (e) { aistatus.textContent = 'AI laden mislukt'; }
+  aiLoading = false;
+}
+
+function embed() { return tf.tidy(() => mobilenetModel.infer(cropC, true)); }
+
+function teach(label) {
+  if (!mobilenetModel) return;
+  const e = embed(); knn.addExample(e, label); e.dispose();
+  if (label === 'vuurwerk') teachV++; else teachL++;
+  teachcount.textContent = teachV + ' 🎆 / ' + teachL + ' 💡';
+}
+
+async function classify() {
+  if (!mobilenetModel || !knn || knn.getNumClasses() < 2) return null;
+  const e = embed();
+  const r = await knn.predictClass(e, 5); e.dispose();
+  return r;
+}
 
 let audioCtx = null;
 function beep() {
@@ -172,12 +240,17 @@ function sample() {
     // count pixels that got much BRIGHTER than the base, beyond the global shift
     const s = parseFloat(sens.value);
     const delta = 55 - s * 32;            // per-pixel brightening needed (23..55)
-    let changed = 0, peak = 0;
+    let changed = 0, peak = 0, peakP = 0;
     for (let p = 0; p < N; p++) {
       const d = (cur[p] - ref[p]) - shift;
       if (d > delta) changed++;
-      if (d > peak) peak = d;
+      if (d > peak) { peak = d; peakP = p; }
     }
+
+    const rows = y1 - y0;
+    lastFx = ((peakP % W) + 0.5) / W;
+    lastFy = (Math.floor(peakP / W) + 0.5) / rows;
+    if (aiOn && mobilenetModel) updateCrop(lastFx, lastFy); // live crop for teaching
 
     const bigNeed = Math.max(3, Math.round((0.02 - s * 0.015) * N)); // big bloom
     const smallNeed = 6, peakHot = 100;                              // small distant burst
@@ -187,9 +260,15 @@ function sample() {
 
     if (rising && now - lastFire > 600 &&
         ((peak > peakHot && changed >= smallNeed) || changed >= bigNeed)) {
-      lastFire = now; count++; countEl.textContent = count + ' 🎆';
-      flash.style.opacity = '1'; setTimeout(() => flash.style.opacity = '0', 180);
-      beep(); sendBeep();
+      lastFire = now;
+      if (aiOn && knn && knn.getNumClasses() >= 2) {
+        updateCrop(lastFx, lastFy);
+        classify().then((r) => {
+          if (r && r.label === 'vuurwerk' && (r.confidences.vuurwerk || 0) >= 0.6) fireFirework();
+        }).catch(() => {});
+      } else {
+        fireFirework();
+      }
     }
     prevChanged = changed;
 
@@ -229,6 +308,19 @@ btbtn.onclick = async () => {
     btstatus.textContent = 'zoemer: verbonden';
     dev.addEventListener('gattserverdisconnected', () => { btChar = null; btstatus.textContent = 'zoemer: uit'; });
   } catch (e) { btstatus.textContent = 'zoemer: mislukt'; }
+};
+
+aichk.onchange = async () => {
+  aiOn = aichk.checked;
+  teachbar.style.display = aiOn ? 'flex' : 'none';
+  if (aiOn) { aistatus.textContent = 'AI aan'; await loadAI(); }
+  else aistatus.textContent = 'AI uit';
+};
+document.getElementById('teachv').onclick = () => teach('vuurwerk');
+document.getElementById('teachl').onclick = () => teach('licht');
+document.getElementById('teachreset').onclick = () => {
+  if (knn) knn.clearAllClasses();
+  teachV = 0; teachL = 0; teachcount.textContent = '0 🎆 / 0 💡';
 };
 
 (async () => { try { await startCam(); } catch (e) { try { await listCams(); } catch (_) {} } })();
