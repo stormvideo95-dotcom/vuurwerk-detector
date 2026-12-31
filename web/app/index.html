@@ -216,9 +216,14 @@ function addRecent() {
   const img = document.createElement('img');
   img.src = recentC.toDataURL('image/png');
   const t = new Date();
-  img.title = t.getHours() + ':' + String(t.getMinutes()).padStart(2, '0') + (boomOn && recentBoom() ? ' • met boom 💥' : '');
-  img.style.cssText = 'width:56px;height:56px;object-fit:cover;border-radius:8px;border:1px solid ' +
+  const stamp = t.toISOString().replace(/[:.]/g, '-').slice(0, 19);
+  img.title = 'klik = opslaan naar map(pen)' + (boomOn && recentBoom() ? ' • met boom 💥' : '');
+  img.style.cssText = 'width:56px;height:56px;object-fit:cover;border-radius:8px;cursor:pointer;border:1px solid ' +
     (boomOn && recentBoom() ? '#ffd36b' : '#ff7a45') + ';flex:0 0 auto;';
+  recentC.toBlob((blob) => {
+    if (!blob) return;
+    img.onclick = async () => { await saveBlob(blob, 'vuurwerk-' + stamp + '.png'); img.title = 'opgeslagen ✓'; img.style.borderColor = '#5dca75'; };
+  }, 'image/png');
   recentEl.prepend(img);
   while (recentEl.children.length > 14) recentEl.removeChild(recentEl.lastChild);
 }
@@ -263,6 +268,7 @@ async function buildRecap(frames) {
   });
   capx.putImageData(frames[bestI], 0, 0);
   const stillUrl = capC.toDataURL('image/png');
+  const stillBlob = await new Promise((r) => capC.toBlob(r, 'image/png'));
   const stamp = new Date().toISOString().replace(/[:.]/g, '-').slice(0, 19);
   let gifUrl = null, gifBlob = null;
   try {
@@ -278,12 +284,12 @@ async function buildRecap(frames) {
     gifBlob = new Blob([enc.bytes()], { type: 'image/gif' });
     gifUrl = URL.createObjectURL(gifBlob);
   } catch (e) {}
-  recaps.push({ gifUrl, stillUrl });
+  recaps.push({ gifUrl, stillUrl, gifBlob, stillBlob, stamp });
   addThumb(recaps.length - 1);
 
-  // save EVERY shot (best still + its gif), to the chosen folder or Downloads
+  // auto-save EVERY shot (best still + its gif) to the chosen folders or Downloads
   if (autosaveChk && autosaveChk.checked) {
-    capC.toBlob((b) => { if (b) saveBlob(b, 'vuurwerk-' + stamp + '.png'); }, 'image/png');
+    if (stillBlob) saveBlob(stillBlob, 'vuurwerk-' + stamp + '.png');
     if (gifBlob) saveBlob(gifBlob, 'vuurwerk-' + stamp + '.gif');
   }
 }
@@ -306,9 +312,14 @@ function addThumb(i) {
   const r = recaps[i];
   const img = document.createElement('img');
   img.src = r.gifUrl || r.stillUrl;
-  img.title = 'klik = download';
+  img.title = 'klik = opslaan naar map(pen)';
   img.style.cssText = 'width:72px;height:72px;object-fit:cover;border-radius:8px;border:1px solid #22304a;cursor:pointer;';
-  img.onclick = () => downloadUrl(r.gifUrl || r.stillUrl, 'vuurwerk-' + (i + 1) + (r.gifUrl ? '.gif' : '.png'));
+  img.onclick = async () => {
+    const blob = r.gifBlob || r.stillBlob;
+    if (!blob) return;
+    await saveBlob(blob, 'vuurwerk-' + r.stamp + (r.gifBlob ? '.gif' : '.png'));
+    img.title = 'opgeslagen ✓'; img.style.borderColor = '#5dca75';
+  };
   gallery.appendChild(img);
 }
 
