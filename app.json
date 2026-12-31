@@ -1,24 +1,55 @@
 {
   "expo": {
-    "name": "VuurwerkDetector",
-    "slug": "VuurwerkDetector",
+    "name": "Vuurwerk Detector",
+    "slug": "vuurwerk-detector",
     "version": "1.0.0",
     "orientation": "portrait",
     "icon": "./assets/icon.png",
-    "userInterfaceStyle": "light",
+    "userInterfaceStyle": "dark",
+    "newArchEnabled": true,
+    "splash": {
+      "image": "./assets/splash-icon.png",
+      "resizeMode": "contain",
+      "backgroundColor": "#0b0f1a"
+    },
+    "assetBundlePatterns": ["**/*"],
     "ios": {
-      "supportsTablet": true
+      "supportsTablet": true,
+      "bundleIdentifier": "com.stormgees.vuurwerkdetector"
     },
     "android": {
-      "adaptiveIcon": {
-        "backgroundColor": "#E6F4FE",
-        "foregroundImage": "./assets/android-icon-foreground.png",
-        "backgroundImage": "./assets/android-icon-background.png",
-        "monochromeImage": "./assets/android-icon-monochrome.png"
-      }
+      "package": "com.stormgees.vuurwerkdetector",
+      "permissions": [
+        "CAMERA",
+        "RECORD_AUDIO",
+        "BLUETOOTH_SCAN",
+        "BLUETOOTH_CONNECT",
+        "ACCESS_FINE_LOCATION"
+      ]
     },
-    "web": {
-      "favicon": "./assets/favicon.png"
-    }
+    "plugins": [
+      [
+        "expo-camera",
+        {
+          "cameraPermission": "Vuurwerk Detector gebruikt de camera om vuurwerk aan de lucht te herkennen."
+        }
+      ],
+      [
+        "react-native-ble-plx",
+        {
+          "isBackgroundEnabled": false,
+          "modes": [],
+          "bluetoothAlwaysPermission": "Vuurwerk Detector verbindt met je ESP32 zoemer via Bluetooth."
+        }
+      ],
+      [
+        "expo-speech-recognition",
+        {
+          "microphonePermission": "Vuurwerk Detector gebruikt de microfoon voor spraakbediening (start/stop).",
+          "speechRecognitionPermission": "Vuurwerk Detector gebruikt spraakherkenning voor start/stop."
+        }
+      ],
+      "expo-audio"
+    ]
   }
 }
