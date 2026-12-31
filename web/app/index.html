@@ -82,10 +82,10 @@ const SERVICE_UUID = '0000fff0-0000-1000-8000-00805f9b34fb';
 const CHAR_UUID = '0000fff1-0000-1000-8000-00805f9b34fb';
 
 let running = false, topHalf = false, count = 0;
-let baseline = null, lastFire = 0, raf = 0, stream = null;
+let baseline = null, baselineBright = null, lastFire = 0, raf = 0, stream = null;
 let btChar = null;
 
-const cv = document.createElement('canvas'); cv.width = 80; cv.height = 45;
+const cv = document.createElement('canvas'); cv.width = 96; cv.height = 54;
 const ctx = cv.getContext('2d', { willReadFrequently: true });
 
 let audioCtx = null;
@@ -135,26 +135,37 @@ function sample() {
     ctx.drawImage(vid, 0, 0, cv.width, cv.height);
     const y0 = 0, y1 = topHalf ? Math.floor(cv.height / 2) : cv.height;
     const data = ctx.getImageData(0, y0, cv.width, y1 - y0).data;
-    let sum = 0, n = 0;
+    let sum = 0, n = 0, bright = 0, peak = 0;
     for (let i = 0; i < data.length; i += 4) {
-      sum += 0.299 * data[i] + 0.587 * data[i + 1] + 0.114 * data[i + 2];
-      n++;
+      const lum = 0.299 * data[i] + 0.587 * data[i + 1] + 0.114 * data[i + 2];
+      sum += lum; n++;
+      if (lum > 210) bright++;
+      if (lum > peak) peak = lum;
     }
-    const b = n ? sum / n : 0;
-    brightEl.textContent = 'licht: ' + Math.round(b);
+    const mean = n ? sum / n : 0;
+    const bf = n ? bright / n : 0;            // fraction of very-bright pixels
+    brightEl.textContent = 'licht: ' + Math.round(mean);
     const s = parseFloat(sens.value);
-    if (baseline == null) baseline = b;
+    const now = performance.now();
+    if (baseline == null) { baseline = mean; baselineBright = bf; }
     else {
-      const relJump = 0.55 - s * 0.45;
-      const absFloor = 18 - s * 12;
-      const now = performance.now();
-      if (b - baseline > absFloor && b > baseline * (1 + relJump) && now - lastFire > 1200) {
+      const relJump = 0.45 - s * 0.35;        // mean must rise by this fraction
+      const absFloor = 14 - s * 10;           // and at least this many levels
+      const brightJump = 0.016 - s * 0.014;   // extra fraction of bright pixels
+      const meanSpike = (mean - baseline > absFloor) && (mean > baseline * (1 + relJump));
+      const burst = (bf - baselineBright) > brightJump;        // localized new bright pixels
+      const strongBurst = (bf - baselineBright) > brightJump * 2.2;
+      const dark = baseline < 150;            // only against a dark/night sky
+      const hot = peak > 230;                 // a genuine bright point exists
+      if (dark && hot && ((meanSpike && burst) || strongBurst) && now - lastFire > 1000) {
         lastFire = now; count++; countEl.textContent = count + ' 🎆';
         flash.style.opacity = '1'; setTimeout(() => flash.style.opacity = '0', 200);
         beep(); sendBeep();
       }
-      const a = b < baseline ? 0.2 : 0.03;
-      baseline = baseline * (1 - a) + b * a;
+      const a = mean < baseline ? 0.2 : 0.04;
+      baseline = baseline * (1 - a) + mean * a;
+      const ab = bf < baselineBright ? 0.25 : 0.05;
+      baselineBright = baselineBright * (1 - ab) + bf * ab;
     }
   } catch (e) {}
   raf = requestAnimationFrame(sample);
