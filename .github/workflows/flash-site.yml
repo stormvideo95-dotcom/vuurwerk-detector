@@ -45,17 +45,22 @@ jobs:
             --output-dir build \
             firmware/vuurwerk_beeper
 
+      - name: Merge firmware into one flash image
+        run: |
+          pip install --quiet esptool
+          BOOT_APP0=$(find "$HOME/.arduino15/packages/esp32" -name boot_app0.bin | head -n1)
+          echo "boot_app0: $BOOT_APP0"
+          mkdir -p site
+          esptool.py --chip esp32c3 merge_bin -o site/firmware.bin \
+            --flash_mode dio --flash_freq 80m --flash_size 4MB \
+            0x0 build/vuurwerk_beeper.ino.bootloader.bin \
+            0x8000 build/vuurwerk_beeper.ino.partitions.bin \
+            0xe000 "$BOOT_APP0" \
+            0x10000 build/vuurwerk_beeper.ino.bin
+
       - name: Assemble site
         run: |
-          mkdir -p site
           cp web/index.html web/manifest.json site/
-          MERGED=$(find build -name "*.merged.bin" | head -n1)
-          if [ -z "$MERGED" ]; then
-            echo "No merged.bin found, listing build dir:"; ls -la build
-            exit 1
-          fi
-          cp "$MERGED" site/firmware.bin
-          echo "Flash image: $MERGED"
           ls -la site
 
       - name: Setup Pages
