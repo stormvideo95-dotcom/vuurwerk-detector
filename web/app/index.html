@@ -22,6 +22,7 @@
   .count { font-size:22px; font-weight:700; }
   .hint { position:absolute; left:0; right:0; bottom:12px; text-align:center; color:#ffd9c4; font-size:14px; text-shadow:0 1px 3px #000; }
   .verdict { position:absolute; top:50%; left:0; right:0; transform:translateY(-50%); text-align:center; font-size:30px; font-weight:800; text-shadow:0 2px 10px #000; pointer-events:none; opacity:0; transition:opacity .08s; }
+  .boom { position:absolute; top:14px; left:50%; transform:translateX(-50%); font-size:28px; font-weight:800; color:#ffd36b; text-shadow:0 2px 10px #000; pointer-events:none; opacity:0; transition:opacity .06s; }
   .controls { margin-top:14px; display:flex; flex-direction:column; gap:12px; }
   .row { display:flex; gap:10px; align-items:center; flex-wrap:wrap; }
   select { background:#121a2b; color:#e9eefb; border:1px solid #22304a; border-radius:10px; padding:10px 12px; flex:1; min-width:180px; font:inherit; }
@@ -48,12 +49,20 @@
     <div class="hud"><span class="count" id="count">0 🎆</span><span id="dbg">–</span></div>
     <div class="hint" id="hint"></div>
     <div class="verdict" id="verdict"></div>
+    <div class="boom" id="boom">💥 BOOM</div>
   </div>
 
   <div class="controls">
     <div class="row">
       <select id="cams"><option>Camera laden…</option></select>
       <button class="btn" id="refresh">↻</button>
+    </div>
+    <div class="row">
+      <select id="mics"><option>Micro (kies voor boom-check)</option></select>
+      <button class="btn" id="micrefresh">↻</button>
+      <label class="s" style="display:flex;align-items:center;gap:8px;cursor:pointer;">
+        <input type="checkbox" id="boomchk" /> 💥 Boom-check (luistert naar de knal)
+      </label>
     </div>
     <div class="row">
       <button class="big start" id="toggle">START</button>
@@ -145,6 +154,9 @@ const verdictEl = document.getElementById('verdict');
 const saverow = document.getElementById('saverow');
 const autosaveChk = document.getElementById('autosave');
 const saveinfo = document.getElementById('saveinfo');
+const mics = document.getElementById('mics');
+const boomchk = document.getElementById('boomchk');
+const boomEl = document.getElementById('boom');
 
 const SERVICE_UUID = '0000fff0-0000-1000-8000-00805f9b34fb';
 const CHAR_UUID = '0000fff1-0000-1000-8000-00805f9b34fb';
@@ -388,6 +400,57 @@ function beep() {
   } catch (e) {}
 }
 
+// ---- BOOM checker (mic / low-frequency thump) ----
+let boomOn = false, micStream = null, analyser = null, freqData = null, boomBaseline = null, lastBoom = 0, boomTimer = 0;
+
+async function listMics() {
+  try {
+    const devs = await navigator.mediaDevices.enumerateDevices();
+    const ins = devs.filter(d => d.kind === 'audioinput');
+    const keep = mics.value;
+    mics.innerHTML = '';
+    ins.forEach((d, i) => { const o = document.createElement('option'); o.value = d.deviceId; o.textContent = d.label || ('Micro ' + (i + 1)); mics.appendChild(o); });
+    if (keep) mics.value = keep;
+    if (!ins.length) mics.innerHTML = '<option>Geen micro gevonden</option>';
+  } catch (e) {}
+}
+
+async function startMic(deviceId) {
+  stopMic();
+  micStream = await navigator.mediaDevices.getUserMedia({ audio: deviceId ? { deviceId: { exact: deviceId } } : true, video: false });
+  if (!audioCtx) audioCtx = new (window.AudioContext || window.webkitAudioContext)();
+  if (audioCtx.state === 'suspended') await audioCtx.resume();
+  const src = audioCtx.createMediaStreamSource(micStream);
+  analyser = audioCtx.createAnalyser(); analyser.fftSize = 1024; analyser.smoothingTimeConstant = 0.2;
+  src.connect(analyser);
+  freqData = new Uint8Array(analyser.frequencyBinCount);
+  boomBaseline = null;
+  await listMics();
+  if (!boomTimer) boomTimer = setInterval(boomLoop, 30);
+}
+
+function stopMic() {
+  if (boomTimer) { clearInterval(boomTimer); boomTimer = 0; }
+  if (micStream) { micStream.getTracks().forEach(t => t.stop()); micStream = null; }
+  analyser = null;
+}
+
+function flashBoom() { boomEl.style.opacity = '1'; setTimeout(() => boomEl.style.opacity = '0', 250); }
+
+function boomLoop() {
+  if (!boomOn || !analyser) return;
+  analyser.getByteFrequencyData(freqData);
+  let low = 0; for (let i = 1; i <= 5; i++) low += freqData[i]; low /= 5; // ~50-250 Hz band
+  const s = parseFloat(sens.value);
+  const now = performance.now();
+  if (boomBaseline == null) { boomBaseline = low; return; }
+  const factor = 1.9 - s * 0.8, floor = 24 - s * 14, loud = low > (80 - s * 40);
+  if (low > boomBaseline * factor + floor && loud && now - lastBoom > 300) {
+    lastBoom = now; flashBoom(); beep(); sendBeep();
+  }
+  boomBaseline = boomBaseline * 0.9 + low * 0.1;
+}
+
 async function listCams() {
   try {
     const devs = await navigator.mediaDevices.enumerateDevices();
@@ -556,6 +619,14 @@ document.getElementById('pickdir').onclick = async () => {
   try { dirHandle = await window.showDirectoryPicker(); saveinfo.textContent = 'map: ' + (dirHandle.name || 'gekozen') + ' ✓'; }
   catch (e) {}
 };
+
+boomchk.onchange = async () => {
+  boomOn = boomchk.checked;
+  if (boomOn) { try { await startMic(mics.value); } catch (e) { boomchk.checked = false; boomOn = false; } }
+  else { stopMic(); boomEl.style.opacity = '0'; }
+};
+mics.onchange = () => { if (boomOn) startMic(mics.value).catch(() => {}); };
+document.getElementById('micrefresh').onclick = () => listMics();
 function drawDataUrl(url) {
   return new Promise((res) => { const im = new Image(); im.onload = () => { capx.drawImage(im, 0, 0, capC.width, capC.height); res(); }; im.onerror = () => res(); im.src = url; });
 }
