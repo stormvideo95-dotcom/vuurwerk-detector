@@ -94,6 +94,10 @@
     <div class="row" id="teachbar" style="display:none; flex-wrap:wrap;">
       <button class="btn" id="teachv">leer 🎆 vuurwerk</button>
       <button class="btn" id="teachl">leer 💡 licht</button>
+      <button class="btn" id="upfw">📂 foto's → 🎆</button>
+      <button class="btn" id="upl">📂 foto's → 💡</button>
+      <input type="file" id="filefw" accept="image/*" multiple style="display:none;" />
+      <input type="file" id="filel" accept="image/*" multiple style="display:none;" />
       <button class="btn" id="resetfw">🗑 🎆-lessen</button>
       <button class="btn" id="resetl">🗑 💡-lessen</button>
       <button class="btn" id="resetall">🗑 alles</button>
@@ -116,7 +120,7 @@
       </label>
     </div>
     <div class="row" id="saverow" style="display:none;">
-      <button class="btn" id="pickdir">📁 Kies opslagmap</button>
+      <button class="btn" id="pickdir">📁 Map toevoegen (meerdere kan)</button>
       <label class="s" style="display:flex;align-items:center;gap:8px;cursor:pointer;">
         <input type="checkbox" id="autosave" checked /> 💾 alles opslaan (elke foto + gif)
       </label>
@@ -185,12 +189,14 @@ const cur = new Float32Array(W * H);
 
 // ---- AI (MobileNet features + KNN classifier, trained live) ----
 let aiOn = false, mobilenetModel = null, knn = null, aiLoading = false;
-let teachV = 0, teachL = 0, lastFx = 0.5, lastFy = 0.5;
+let lastFx = 0.5, lastFy = 0.5;
 let inspectOn = false, lastVerdict = 0;
-const taughtFW = [], taughtL = [], taughtThumbs = [];
+let taught = [];        // [{cls, url, emb}] — his own lessons, each removable
+let seedEmbs = [];      // prepared base (web + synthetic), kept for the session
 
 // ---- recap recorder (per-burst GIFs) ----
-let recOn = false, strictOn = false, capturing = false, gifencMod = null, dirHandle = null;
+let recOn = false, strictOn = false, capturing = false, gifencMod = null;
+let dirHandles = [];   // one or more save folders
 const recaps = [];
 const capC = document.createElement('canvas'); capC.width = 240; capC.height = 240;
 const capx = capC.getContext('2d', { willReadFrequently: true });
@@ -283,14 +289,15 @@ async function buildRecap(frames) {
 }
 
 async function saveBlob(blob, name) {
-  if (dirHandle) {
+  let wrote = false;
+  for (const dh of dirHandles) {
     try {
-      const fh = await dirHandle.getFileHandle(name, { create: true });
+      const fh = await dh.getFileHandle(name, { create: true });
       const w = await fh.createWritable(); await w.write(blob); await w.close();
-      return;
+      wrote = true;
     } catch (e) {}
   }
-  downloadUrl(URL.createObjectURL(blob), name);
+  if (!wrote) downloadUrl(URL.createObjectURL(blob), name);
 }
 
 function downloadUrl(url, name) { const a = document.createElement('a'); a.href = url; a.download = name; a.click(); }
@@ -350,10 +357,36 @@ function drawLight() {
   }
 }
 
-async function seedAI() {
-  const per = 14;
-  for (let i = 0; i < per; i++) { drawFirework(); const e = embed(seedC); knn.addExample(e, 'vuurwerk'); e.dispose(); }
-  for (let i = 0; i < per; i++) { drawLight(); const e = embed(seedC); knn.addExample(e, 'licht'); e.dispose(); }
+function embed(src) { return tf.tidy(() => mobilenetModel.infer(src || cropC, true)); }
+
+function loadImg(url) {
+  return new Promise((res, rej) => { const im = new Image(); im.crossOrigin = 'anonymous'; im.onload = () => res(im); im.onerror = () => rej(); im.src = url; });
+}
+
+// Pre-train from ~100 real firework photos (Wikimedia Commons, CORS-enabled, freely licensed)
+// plus synthetic light examples. Kept in seedEmbs so resets don't re-download.
+async function prepareSeeds() {
+  if (seedEmbs.length) return;
+  let fw = 0;
+  try {
+    const api = 'https://commons.wikimedia.org/w/api.php?action=query&generator=categorymembers' +
+      '&gcmtitle=Category:Fireworks&gcmtype=file&gcmlimit=200&prop=imageinfo&iiprop=url&iiurlwidth=300&format=json&origin=*';
+    const j = await (await fetch(api)).json();
+    const pages = Object.values((j.query && j.query.pages) || {});
+    const urls = pages.map(p => p.imageinfo && p.imageinfo[0] && p.imageinfo[0].thumburl).filter(Boolean);
+    for (const u of urls) {
+      if (fw >= 100) break;
+      try { const im = await loadImg(u); seedEmbs.push({ cls: 'vuurwerk', emb: embed(im) }); fw++; aistatus.textContent = 'AI leert van internet… ' + fw + '/100 🎆'; } catch (e) {}
+    }
+  } catch (e) {}
+  if (fw < 15) { for (let i = 0; i < 30; i++) { drawFirework(); seedEmbs.push({ cls: 'vuurwerk', emb: embed(seedC) }); } } // offline fallback
+  for (let i = 0; i < 30; i++) { drawLight(); seedEmbs.push({ cls: 'licht', emb: embed(seedC) }); }
+}
+
+async function rebuildKnn() {
+  knn.clearAllClasses();
+  seedEmbs.forEach(s => knn.addExample(s.emb.clone(), s.cls));
+  taught.forEach(t => knn.addExample(t.emb.clone(), t.cls));
 }
 
 async function loadAI() {
@@ -363,51 +396,63 @@ async function loadAI() {
     mobilenetModel = await mobilenet.load({ version: 2, alpha: 0.5 });
     knn = knnClassifier.create();
     aistatus.textContent = 'AI voorbereiden…';
-    await seedAI();
-    aistatus.textContent = 'AI klaar ✓ (voorbereid)';
-    teachcount.textContent = 'voorbereid ✓';
+    await prepareSeeds();
+    await rebuildKnn();
+    const fw = seedEmbs.filter(s => s.cls === 'vuurwerk').length;
+    aistatus.textContent = 'AI klaar ✓ (' + fw + ' 🎆 van internet)';
+    renderLearned();
   } catch (e) { aistatus.textContent = 'AI laden mislukt'; }
   aiLoading = false;
 }
 
-function embed(src) { return tf.tidy(() => mobilenetModel.infer(src || cropC, true)); }
-
 function teach(label) {
   if (!mobilenetModel) return;
-  const e = embed();                       // we keep this one
-  knn.addExample(e.clone(), label);        // knn owns a clone
-  if (label === 'vuurwerk') { taughtFW.push(e); teachV++; } else { taughtL.push(e); teachL++; }
-  taughtThumbs.push({ cls: label, url: cropC.toDataURL('image/png') });
+  const e = embed();
+  knn.addExample(e.clone(), label);
+  taught.push({ cls: label, url: cropC.toDataURL('image/png'), emb: e });
   renderLearned();
 }
 
+function loadImgFile(file) {
+  return new Promise((res, rej) => { const im = new Image(); im.onload = () => res(im); im.onerror = () => rej(); im.src = URL.createObjectURL(file); });
+}
+
+// add uploaded photos as training examples
+async function teachFromFiles(files, label) {
+  if (!mobilenetModel) { aistatus.textContent = 'zet 🤖 AI eerst aan'; return; }
+  for (const f of files) {
+    try { const im = await loadImgFile(f); cctx.drawImage(im, 0, 0, cropC.width, cropC.height); teach(label); } catch (e) {}
+  }
+}
+
 function renderLearned() {
-  teachcount.textContent = 'voorbereid + ' + teachV + ' 🎆 / ' + teachL + ' 💡';
-  learnedrow.style.display = taughtThumbs.length ? 'flex' : 'none';
+  const fw = taught.filter(t => t.cls === 'vuurwerk').length;
+  const li = taught.filter(t => t.cls === 'licht').length;
+  teachcount.textContent = 'jouw lessen: ' + fw + ' 🎆 / ' + li + ' 💡 (klik een afb = wissen)';
+  learnedrow.style.display = taught.length ? 'flex' : 'none';
   learnedEl.innerHTML = '';
-  taughtThumbs.slice(-12).forEach((t) => {
+  taught.slice(-40).forEach((t) => {
     const img = document.createElement('img');
-    img.src = t.url;
+    img.src = t.url; img.title = 'klik = dit ene wissen';
     img.style.cssText = 'width:40px;height:40px;object-fit:cover;border-radius:6px;border:2px solid ' +
-      (t.cls === 'vuurwerk' ? '#ff7a45' : '#5dca75') + ';';
+      (t.cls === 'vuurwerk' ? '#ff7a45' : '#5dca75') + ';cursor:pointer;';
+    img.onclick = async () => {
+      const i = taught.indexOf(t);
+      if (i >= 0) { t.emb.dispose(); taught.splice(i, 1); await rebuildKnn(); renderLearned(); }
+    };
     learnedEl.appendChild(img);
   });
 }
 
+// reset only part of HIS lessons (the prepared base stays)
 async function rebuild(keepFW, keepL) {
   if (!mobilenetModel) return;
-  knn.clearAllClasses();
-  if (!keepFW) { taughtFW.forEach((t) => t.dispose()); taughtFW.length = 0; teachV = 0; }
-  if (!keepL) { taughtL.forEach((t) => t.dispose()); taughtL.length = 0; teachL = 0; }
-  for (let i = taughtThumbs.length - 1; i >= 0; i--) {
-    const c = taughtThumbs[i].cls;
-    if ((c === 'vuurwerk' && !keepFW) || (c === 'licht' && !keepL)) taughtThumbs.splice(i, 1);
-  }
-  aistatus.textContent = 'AI voorbereiden…';
-  await seedAI();
-  taughtFW.forEach((t) => knn.addExample(t.clone(), 'vuurwerk'));
-  taughtL.forEach((t) => knn.addExample(t.clone(), 'licht'));
-  aistatus.textContent = 'AI klaar ✓ (voorbereid)';
+  taught = taught.filter(t => {
+    const keep = t.cls === 'vuurwerk' ? keepFW : keepL;
+    if (!keep) t.emb.dispose();
+    return keep;
+  });
+  await rebuildKnn();
   renderLearned();
 }
 
@@ -645,6 +690,12 @@ document.getElementById('resetl').onclick = () => { if (knn) rebuild(true, false
 document.getElementById('resetall').onclick = () => { if (knn) rebuild(false, false); };
 inspectchk.onchange = () => { inspectOn = inspectchk.checked; if (!inspectOn) verdictEl.style.opacity = '0'; };
 
+const filefw = document.getElementById('filefw'), filel = document.getElementById('filel');
+document.getElementById('upfw').onclick = () => { if (!mobilenetModel) { aistatus.textContent = 'zet 🤖 AI eerst aan'; return; } filefw.click(); };
+document.getElementById('upl').onclick = () => { if (!mobilenetModel) { aistatus.textContent = 'zet 🤖 AI eerst aan'; return; } filel.click(); };
+filefw.onchange = async () => { await teachFromFiles(filefw.files, 'vuurwerk'); filefw.value = ''; };
+filel.onchange = async () => { await teachFromFiles(filel.files, 'licht'); filel.value = ''; };
+
 recchk.onchange = () => {
   recOn = recchk.checked;
   recaprow.style.display = recOn ? 'flex' : 'none';
@@ -653,8 +704,11 @@ recchk.onchange = () => {
 strictchk.onchange = () => { strictOn = strictchk.checked; };
 document.getElementById('pickdir').onclick = async () => {
   if (!window.showDirectoryPicker) { saveinfo.textContent = 'map kiezen kan niet hier → gaat naar Downloads'; return; }
-  try { dirHandle = await window.showDirectoryPicker(); saveinfo.textContent = 'map: ' + (dirHandle.name || 'gekozen') + ' ✓'; }
-  catch (e) {}
+  try {
+    const h = await window.showDirectoryPicker();
+    dirHandles.push(h);
+    saveinfo.textContent = dirHandles.length + ' map(pen): ' + dirHandles.map(d => d.name || '?').join(', ') + ' ✓';
+  } catch (e) {}
 };
 
 boomchk.onchange = async () => {
