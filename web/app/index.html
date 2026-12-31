@@ -77,6 +77,18 @@
       <span class="pill" id="teachcount">0 / 0</span>
       <canvas id="crop" width="112" height="112" style="width:56px;height:56px;border-radius:8px;border:1px solid #22304a;"></canvas>
     </div>
+    <div class="row">
+      <label class="s" style="display:flex;align-items:center;gap:8px;cursor:pointer;">
+        <input type="checkbox" id="recchk" /> 🎬 Recap opnemen (gifs van elk vuurwerk)
+      </label>
+      <label class="s" style="display:flex;align-items:center;gap:8px;cursor:pointer;">
+        <input type="checkbox" id="strictchk" /> 🧠 Strenge AI (dubbel-check)
+      </label>
+    </div>
+    <div class="row" id="recaprow" style="display:none; align-items:flex-start;">
+      <div id="gallery" style="display:flex; gap:8px; flex-wrap:wrap; flex:1;"></div>
+      <button class="btn" id="dlall">📥 Download recap</button>
+    </div>
   </div>
 </div>
 <script src="https://cdn.jsdelivr.net/npm/@tensorflow/tfjs@4.22.0/dist/tf.min.js"></script>
@@ -104,6 +116,10 @@ const teachbar = document.getElementById('teachbar');
 const teachcount = document.getElementById('teachcount');
 const cropC = document.getElementById('crop');
 const cctx = cropC.getContext('2d');
+const recchk = document.getElementById('recchk');
+const strictchk = document.getElementById('strictchk');
+const recaprow = document.getElementById('recaprow');
+const gallery = document.getElementById('gallery');
 
 const SERVICE_UUID = '0000fff0-0000-1000-8000-00805f9b34fb';
 const CHAR_UUID = '0000fff1-0000-1000-8000-00805f9b34fb';
@@ -121,10 +137,80 @@ const cur = new Float32Array(W * H);
 let aiOn = false, mobilenetModel = null, knn = null, aiLoading = false;
 let teachV = 0, teachL = 0, lastFx = 0.5, lastFy = 0.5;
 
+// ---- recap recorder (per-burst GIFs) ----
+let recOn = false, strictOn = false, capturing = false, gifencMod = null;
+const recaps = [];
+const capC = document.createElement('canvas'); capC.width = 240; capC.height = 240;
+const capx = capC.getContext('2d', { willReadFrequently: true });
+const clamp = (v, a, b) => Math.max(a, Math.min(b, v));
+const sleep = (ms) => new Promise(r => setTimeout(r, ms));
+
 function fireFirework() {
   count++; countEl.textContent = count + ' 🎆';
   flash.style.opacity = '1'; setTimeout(() => flash.style.opacity = '0', 180);
   beep(); sendBeep();
+  if (recOn) captureBurst(lastFx, lastFy);
+}
+
+async function getGifenc() {
+  if (!gifencMod) gifencMod = await import('https://cdn.jsdelivr.net/npm/gifenc@1.0.3/dist/gifenc.esm.js');
+  return gifencMod;
+}
+
+async function captureBurst(fx, fy) {
+  if (capturing) return; capturing = true;
+  const vw = vid.videoWidth || 640, vh = vid.videoHeight || 360;
+  const roiH = topHalf ? vh / 2 : vh;
+  const size = Math.min(vw, roiH) * 0.34;
+  const sx = clamp(fx * vw - size / 2, 0, vw - size);
+  const sy = clamp(fy * roiH - size / 2, 0, roiH - size);
+  const frames = [];
+  for (let i = 0; i < 10; i++) {
+    try { capx.drawImage(vid, sx, sy, size, size, 0, 0, capC.width, capC.height); } catch (e) {}
+    frames.push(capx.getImageData(0, 0, capC.width, capC.height));
+    await sleep(90);
+  }
+  capturing = false;
+  buildRecap(frames);
+}
+
+async function buildRecap(frames) {
+  if (!frames.length) return;
+  let bestSum = -1, bestI = 0;
+  frames.forEach((f, i) => {
+    const d = f.data; let s = 0;
+    for (let p = 0; p < d.length; p += 40) s += d[p] + d[p + 1] + d[p + 2];
+    if (s > bestSum) { bestSum = s; bestI = i; }
+  });
+  capx.putImageData(frames[bestI], 0, 0);
+  const stillUrl = capC.toDataURL('image/png');
+  let gifUrl = null;
+  try {
+    const g = await getGifenc();
+    const enc = g.GIFEncoder();
+    const W = capC.width, H = capC.height;
+    for (const f of frames) {
+      const pal = g.quantize(f.data, 256);
+      const idx = g.applyPalette(f.data, pal);
+      enc.writeFrame(idx, W, H, { palette: pal, delay: 90 });
+    }
+    enc.finish();
+    gifUrl = URL.createObjectURL(new Blob([enc.bytes()], { type: 'image/gif' }));
+  } catch (e) {}
+  recaps.push({ gifUrl, stillUrl });
+  addThumb(recaps.length - 1);
+}
+
+function downloadUrl(url, name) { const a = document.createElement('a'); a.href = url; a.download = name; a.click(); }
+
+function addThumb(i) {
+  const r = recaps[i];
+  const img = document.createElement('img');
+  img.src = r.gifUrl || r.stillUrl;
+  img.title = 'klik = download';
+  img.style.cssText = 'width:72px;height:72px;object-fit:cover;border-radius:8px;border:1px solid #22304a;cursor:pointer;';
+  img.onclick = () => downloadUrl(r.gifUrl || r.stillUrl, 'vuurwerk-' + (i + 1) + (r.gifUrl ? '.gif' : '.png'));
+  gallery.appendChild(img);
 }
 
 function updateCrop(fx, fy) {
@@ -309,7 +395,7 @@ function sample() {
       if (aiOn && knn && knn.getNumClasses() >= 2) {
         updateCrop(lastFx, lastFy);
         classify().then((r) => {
-          if (r && r.label === 'vuurwerk' && (r.confidences.vuurwerk || 0) >= 0.55) fireFirework();
+          if (r && r.label === 'vuurwerk' && (r.confidences.vuurwerk || 0) >= (strictOn ? 0.7 : 0.55)) fireFirework();
         }).catch(() => {});
       } else {
         fireFirework();
@@ -369,6 +455,29 @@ document.getElementById('teachreset').onclick = async () => {
   teachcount.textContent = 'opnieuw voorbereiden…';
   await seedAI();
   teachcount.textContent = 'voorbereid ✓';
+};
+
+recchk.onchange = () => { recOn = recchk.checked; recaprow.style.display = recOn ? 'flex' : 'none'; };
+strictchk.onchange = () => { strictOn = strictchk.checked; };
+function drawDataUrl(url) {
+  return new Promise((res) => { const im = new Image(); im.onload = () => { capx.drawImage(im, 0, 0, capC.width, capC.height); res(); }; im.onerror = () => res(); im.src = url; });
+}
+document.getElementById('dlall').onclick = async () => {
+  if (!recaps.length) return;
+  try {
+    const g = await getGifenc();
+    const enc = g.GIFEncoder();
+    const W = capC.width, H = capC.height;
+    for (const r of recaps) {
+      await drawDataUrl(r.stillUrl);
+      const f = capx.getImageData(0, 0, W, H);
+      const pal = g.quantize(f.data, 256);
+      const idx = g.applyPalette(f.data, pal);
+      enc.writeFrame(idx, W, H, { palette: pal, delay: 500 });
+    }
+    enc.finish();
+    downloadUrl(URL.createObjectURL(new Blob([enc.bytes()], { type: 'image/gif' })), 'vuurwerk-recap.gif');
+  } catch (e) {}
 };
 
 (async () => { try { await startCam(); } catch (e) { try { await listCams(); } catch (_) {} } })();
